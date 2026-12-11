@@ -8,6 +8,7 @@
   "scripts": {
     "start": "npm run build:worker && electron-forge start",
     "dev:web": "vite --config vite.renderer.config.mts",
+    "test:traversal": "vite build --config vite.traversal.config.mts && node dist-traversal/traversal-test.cjs",
     "typecheck": "vue-tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
     "benchmark:quality": "vitest run tests/benchmark/quality-benchmark.test.ts",

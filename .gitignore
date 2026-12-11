@@ -2,12 +2,14 @@ node_modules/
 .vite/
 dist/
 dist-worker/
+dist-traversal/
 out/
 coverage/
 .DS_Store
 *.log
 *.tsbuildinfo
 .agentsec-data/
+traversal-reports/
 .env
 .env.*
 !.env.example

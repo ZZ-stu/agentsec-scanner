@@ -134,9 +134,9 @@ describe('quick scanner', () => {
     await writeFile(path.join(root, 'image.png'), Buffer.from([0, 1, 2, 3]));
     await writeFile(path.join(root, 'large.txt'), 'a'.repeat(2 * 1024 * 1024 + 1));
     await writeFile(path.join(root, 'config.json'), '{ invalid json');
-    const outside = path.join(await temporaryRoot('agentsec-outside-'), 'outside.txt');
-    await writeFile(outside, 'outside');
-    await symlink(outside, path.join(root, 'linked.txt'));
+    const outsideRoot = await temporaryRoot('agentsec-outside-');
+    await writeFile(path.join(outsideRoot, 'outside.txt'), 'outside');
+    await symlink(outsideRoot, path.join(root, 'linked-directory'), process.platform === 'win32' ? 'junction' : 'dir');
 
     const result = await scanTarget(target(root, 'coverage'), () => undefined);
     const reasons = new Map(result.coverage.skipSummary.map((item) => [item.reason, item.count]));
