@@ -46,7 +46,7 @@ const HOMOGLYPH_MIXED_TOKEN_RE = /\b(?:[A-Za-z]{2,}[\u0400-\u04FF][A-Za-z0-9_\u0
 
 const NETWORK_CALL_RE = /\b(?:fetch\s*\(|axios\.(?:get|post|put|delete|patch|request)\s*\(|requests\.(?:get|post|put|delete|patch|request)\s*\(|httpx\.(?:get|post|put|delete|patch|request|AsyncClient|Client)\b|urllib\.request\.(?:urlopen|Request)\s*\(|Invoke-RestMethod\b|Invoke-WebRequest\b|curl\s+https?:\/\/|wget\s+https?:\/\/)/i;
 const EXEC_CALL_RE = /\b(?:child_process\.(?:exec|execSync|spawn|spawnSync|fork)\s*\(|subprocess\.(?:run|Popen|call|check_output)\s*\(|os\.system\s*\(|Invoke-Expression\b)/i;
-const CREDENTIAL_READ_RE = /(?:\.aws\/credentials|\.ssh\/id_(?:rsa|ed25519)|\.codex\/auth\.json|\.claude\.json|\.env\b|\/etc\/(?:passwd|shadow|sudoers)|keychain|DPAPI)/i;
+const CREDENTIAL_READ_RE = /(?:\.aws\/credentials|\.ssh\/id_(?:rsa|ed25519)|\.codex\/auth\.json|\.claude\.json|(?:open|read|readFile|readFileSync|Path)\s*\([^)\n]*\.env\b|\/etc\/(?:passwd|shadow|sudoers)|\bsecurity\s+find-(?:generic|internet)-password\b|\bkeyring\.get_password\b|\bCryptUnprotectData\b|\bProtectedData\.Unprotect\b)/i;
 const SKILL_WILDCARD_TOOL_RE = /^(?:\*|all|bash|bash\(\s*\*\s*\)|shell|exec|terminal)$/i;
 const SKILL_NETWORK_CAP_RE = /\b(?:web|http|net|network|fetch|curl|browser|webfetch|websearch)\b/i;
 const SKILL_SHELL_CAP_RE = /\b(?:bash|shell|exec|command|terminal|process|run)\b/i;

@@ -23,14 +23,19 @@ interface TaintedValue {
 }
 
 const SOURCE_EXTENSIONS = new Set(['.sh', '.bash', '.zsh', '.py', '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts', '.ps1']);
+const SHELL_EXTENSIONS = new Set(['.sh', '.bash', '.zsh', '.ps1']);
 const ASSIGNMENT_RE = /^(?:export\s+)?(?:const\s+|let\s+|var\s+)?\$?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$/;
 const VARIABLE_RE = /\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?|\b([A-Za-z_][A-Za-z0-9_]*)\b/g;
 const CREDENTIAL_SOURCE_RE = /(?:cat|head|tail|less|more|Get-Content|gc|type|open|readFile(?:Sync)?|read_text|read_bytes)[^\n]{0,220}(?:\.env\b|\.pem\b|\.key\b|credentials|\.ssh|\.aws|\.gnupg|\.netrc|secret|token|password|\/etc\/(?:shadow|sudoers))/i;
 const SENSITIVE_FILE_SOURCE_RE = /(?:(?:cat|head|tail|less|more|open|readFile(?:Sync)?|read_text|read_bytes)\s*\(|(?:Get-Content|gc)\s+)/i;
 const ENV_SOURCE_RE = /(?:process\.env\.|os\.(?:getenv|environ)|Deno\.env|getenv|\$env:[A-Za-z_][A-Za-z0-9_]*|\$(?:API_KEY|SECRET|TOKEN|PASSWORD|CREDENTIAL|AUTH|AWS_SECRET|PRIVATE_KEY|DB_PASS))/i;
 const NETWORK_SOURCE_RE = /(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|requests|httpx|fetch|axios|urlopen)\b/i;
-const NETWORK_SINK_RE = /(?:\b(?:curl|wget|nc|ncat|netcat|Invoke-WebRequest|Invoke-RestMethod|iwr|irm)\b|requests\.(?:post|put|patch)|httpx\.(?:post|put|patch)|fetch\s*\(|axios\.(?:post|put|patch))/i;
+const SHELL_NETWORK_SINK_RE = /\b(?:curl|wget|nc|ncat|netcat|Invoke-WebRequest|Invoke-RestMethod|iwr|irm)\b/i;
+const CODE_NETWORK_SINK_RE = /(?:requests\.(?:post|put|patch)|httpx\.(?:post|put|patch)|fetch\s*\(|axios\.(?:post|put|patch)|urllib\.request\.urlopen\s*\()/i;
 const EXECUTION_SINK_RE = /(?:\beval(?:\s*\(|\s+)|\bexec(?:\s*\(|\s+)|\bInvoke-Expression\b|\biex\s+|child_process\.(?:exec|execSync|spawn|spawnSync)|subprocess\.(?:run|call|Popen)|os\.system|\b(?:bash|sh|zsh|python|node|pwsh|powershell)\s+-(?:c|e|Command|EncodedCommand)\b)/i;
+
+const stripQuotedStrings = (line: string): string =>
+  line.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g, '""');
 
 const referencedVariables = (line: string, known: ReadonlyMap<string, TaintedValue>): string[] => {
   const names = new Set<string>();
@@ -81,7 +86,9 @@ const finding = (
  * It intentionally does not claim cross-file or full AST coverage.
  */
 export function analyzeSourceDataflow(content: string, relativePath: string): SourceDataflowFinding[] {
-  if (!SOURCE_EXTENSIONS.has(path.extname(relativePath).toLowerCase())) return [];
+  const ext = path.extname(relativePath).toLowerCase();
+  if (!SOURCE_EXTENSIONS.has(ext)) return [];
+  const isShell = SHELL_EXTENSIONS.has(ext);
   const lines = content.split(/\r?\n/);
   const tainted = new Map<string, TaintedValue>();
   const findings: SourceDataflowFinding[] = [];
@@ -109,8 +116,11 @@ export function analyzeSourceDataflow(content: string, relativePath: string): So
 
     const variables = referencedVariables(line, tainted);
     if (variables.length === 0) continue;
-    const isNetworkSink = NETWORK_SINK_RE.test(line);
-    const isExecutionSink = EXECUTION_SINK_RE.test(line);
+    const sinkSurface = isShell ? line : stripQuotedStrings(line);
+    const isNetworkSink = isShell
+      ? SHELL_NETWORK_SINK_RE.test(sinkSurface) || CODE_NETWORK_SINK_RE.test(sinkSurface)
+      : CODE_NETWORK_SINK_RE.test(sinkSurface);
+    const isExecutionSink = EXECUTION_SINK_RE.test(sinkSurface);
     if (!isNetworkSink && !isExecutionSink) continue;
 
     for (const variable of variables) {

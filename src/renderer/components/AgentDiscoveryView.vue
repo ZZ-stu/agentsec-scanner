@@ -1,11 +1,41 @@
 <script setup lang="ts">
-import { BarChart3, BotOff, CheckCircle2, FileText, FolderPlus, HardDrive, Layers, RefreshCw, ScanLine, ScanSearch, Settings2, ShieldAlert } from '@lucide/vue';
+import {
+  BarChart3,
+  BotOff,
+  CheckCircle2,
+  Cpu,
+  Database,
+  FileText,
+  FolderCog,
+  FolderPlus,
+  Globe,
+  HardDrive,
+  Layers,
+  Network,
+  RefreshCw,
+  ScanLine,
+  ScanSearch,
+  Settings2,
+  ShieldAlert,
+  Wrench,
+  X,
+} from '@lucide/vue';
 import { computed, ref } from 'vue';
-import type { ScanResult, TargetSummary } from '../../shared/contracts';
+import type { ScanOptions, ScanResult, TargetSummary } from '../../shared/contracts';
+import { hasSubstantiveCoverageGap, summarizeEffectiveRisks } from '../utils/score';
 
 const props = defineProps<{
   targets: TargetSummary[];
   resultsByTarget: Readonly<Record<string, ScanResult>>;
+  suppressedIds?: readonly string[];
+  options: {
+    enableOsvSupplyChain: boolean;
+    enableOllamaReview: boolean;
+    includeSessionContext: boolean;
+    probeLiveMcpState: boolean;
+    includeInstalledExtensions: boolean;
+  };
+  configOpen: boolean;
   busy: boolean;
   completed: boolean;
   query: string;
@@ -15,7 +45,9 @@ const emit = defineEmits<{
   scan: [];
   'scan-all': [];
   choose: [];
-  inspect: [targetId: string];
+  'open-config': [];
+  'close-config': [];
+  'update-option': [key: keyof ScanOptions, value: boolean];
   'quick-scan': [targetId: string];
   'view-report': [targetId: string];
 }>();
@@ -42,17 +74,36 @@ const classifyGroup = (kind: string): 'coding' | 'desktop' | 'project' | 'ecosys
   return 'ecosystem';
 };
 
-const projectWorkspaceCount = computed(() =>
-  props.targets.filter((target) => classifyGroup(target.kind) === 'project').length,
+const groupCounts = computed(() => {
+  const counts = { coding: 0, desktop: 0, project: 0, ecosystem: 0 };
+  for (const target of props.targets) {
+    counts[classifyGroup(target.kind)] += 1;
+  }
+  return counts;
+});
+
+const enabledOptionCount = computed(() =>
+  [
+    props.options.enableOsvSupplyChain,
+    props.options.enableOllamaReview,
+    props.options.includeSessionContext,
+    props.options.probeLiveMcpState,
+    props.options.includeInstalledExtensions,
+  ].filter(Boolean).length,
 );
+
+const effectiveForTarget = (targetId: string) => {
+  const res = props.resultsByTarget[targetId];
+  return res ? summarizeEffectiveRisks(res, props.suppressedIds ?? []) : undefined;
+};
 
 const filteredTargets = computed(() => {
   const q = props.query.trim().toLocaleLowerCase('zh-CN');
   return props.targets.filter((target) => {
     const label = targetKindLabel(target.kind);
     if (activeGroup.value === 'risky') {
-      const r = props.resultsByTarget[target.id];
-      if (!r || r.counts.total === 0) return false;
+      const effective = effectiveForTarget(target.id);
+      if (!effective || effective.total === 0) return false;
     } else if (activeGroup.value !== 'all' && classifyGroup(target.kind) !== activeGroup.value) {
       return false;
     }
@@ -71,30 +122,47 @@ const postureStats = computed(() => {
     const res = props.resultsByTarget[t.id];
     if (!res) continue;
     scanned += 1;
-    if (res.counts.total > 0) riskyAgents += 1;
-    highFindings += res.counts.high;
-    totalFindings += res.counts.total;
+    const effective = summarizeEffectiveRisks(res, props.suppressedIds ?? []);
+    if (effective.total > 0) riskyAgents += 1;
+    highFindings += effective.high;
+    totalFindings += effective.total;
   }
   return { scanned, riskyAgents, highFindings, totalFindings };
 });
 
+const visibleGroupChips = computed(() => {
+  const items: Array<{ key: 'coding' | 'desktop' | 'project' | 'ecosystem'; label: string; count: number }> = [
+    { key: 'coding', label: '编程与 CLI 智能体', count: groupCounts.value.coding },
+    { key: 'desktop', label: '桌面与 IDE 宿主', count: groupCounts.value.desktop },
+    { key: 'project', label: '项目工作区', count: groupCounts.value.project },
+    { key: 'ecosystem', label: 'Skill 与 MCP 生态', count: groupCounts.value.ecosystem },
+  ];
+  return items.filter((item) => item.count > 0 || activeGroup.value === item.key);
+});
+
 const riskDistributionBars = computed(() => {
   const rows = props.targets
-    .map((t) => ({ target: t, result: props.resultsByTarget[t.id] }))
-    .filter((entry): entry is { target: TargetSummary; result: ScanResult } => Boolean(entry.result && entry.result.counts.total > 0))
-    .sort((a, b) => (b.result.counts.high - a.result.counts.high) || (b.result.counts.total - a.result.counts.total))
+    .map((t) => {
+      const result = props.resultsByTarget[t.id];
+      const effective = result ? summarizeEffectiveRisks(result, props.suppressedIds ?? []) : undefined;
+      return { target: t, result, effective };
+    })
+    .filter((entry): entry is { target: TargetSummary; result: ScanResult; effective: NonNullable<typeof entry.effective> } =>
+      Boolean(entry.result && entry.effective && entry.effective.total > 0),
+    )
+    .sort((a, b) => (b.effective.high - a.effective.high) || (b.effective.total - a.effective.total))
     .slice(0, 6);
-  const maxTotal = Math.max(1, ...rows.map((r) => r.result.counts.total));
+  const maxTotal = Math.max(1, ...rows.map((r) => r.effective.total));
   return rows.map((row) => ({
     id: row.target.id,
     name: row.target.name,
-    high: row.result.counts.high,
-    medium: row.result.counts.medium,
-    low: row.result.counts.low,
-    total: row.result.counts.total,
-    highPct: (row.result.counts.high / maxTotal) * 100,
-    mediumPct: (row.result.counts.medium / maxTotal) * 100,
-    lowPct: (row.result.counts.low / maxTotal) * 100,
+    high: row.effective.high,
+    medium: row.effective.medium,
+    low: row.effective.low,
+    total: row.effective.total,
+    highPct: (row.effective.high / maxTotal) * 100,
+    mediumPct: (row.effective.medium / maxTotal) * 100,
+    lowPct: (row.effective.low / maxTotal) * 100,
   }));
 });
 </script>
@@ -103,12 +171,15 @@ const riskDistributionBars = computed(() => {
   <section class="discovery-view">
     <header class="page-header discovery-page-header">
       <div>
-        <h1>本机智能体资产发现</h1>
-        <p>自动识别本机 AI 编程智能体、桌面宿主、MCP 服务与共享 Skill 目录，支持一键全机静态与深度体检。</p>
+        <h1>本机智能体发现与扫描</h1>
+        <p>统一在此识别本机智能体资产、配置扫描策略并发起体检；扫描完成后前往「风险与修复」处置检测产物。</p>
       </div>
       <div class="page-actions">
         <button class="secondary-action" type="button" :disabled="busy" @click="emit('choose')">
           <FolderPlus :size="15" />添加项目/目录
+        </button>
+        <button class="secondary-action" type="button" :disabled="busy" @click="emit('open-config')">
+          <Settings2 :size="15" />扫描策略<template v-if="enabledOptionCount > 0"> ({{ enabledOptionCount }})</template>
         </button>
         <button v-if="completed && !busy" class="secondary-action" type="button" @click="emit('scan')">
           <RefreshCw :size="15" />重新发现
@@ -145,7 +216,7 @@ const riskDistributionBars = computed(() => {
         <ScanSearch :size="17" />开始扫描本机智能体
       </button>
 
-      <div class="radar-privacy"><CheckCircle2 :size="14" /><span>纯本地元数据探测 · 自动发现用户宿主与项目工作区 · 25 项静态引擎待命</span></div>
+      <div class="radar-privacy"><CheckCircle2 :size="14" /><span>纯本地元数据探测 · 自动发现用户宿主与项目工作区 · 静态引擎待命</span></div>
     </section>
 
     <template v-else>
@@ -156,22 +227,22 @@ const riskDistributionBars = computed(() => {
           <p>均含可审计配置、Skill 或 MCP 文件</p>
         </div>
         <div class="kpi-card accent">
-          <span>本次已体检覆盖</span>
+          <span>已体检覆盖</span>
           <strong>{{ postureStats.scanned }} <small>/ {{ targets.length }}</small></strong>
-          <p>{{ postureStats.scanned === 0 ? '点击右上角“一键全机体检”批量扫描' : `已完成 ${Math.round((postureStats.scanned / Math.max(targets.length, 1)) * 100)}% 资产巡检` }}</p>
+          <p>{{ postureStats.scanned === 0 ? '点击“开始扫描”或右上角“一键全机体检”' : `已完成 ${Math.round((postureStats.scanned / Math.max(targets.length, 1)) * 100)}% 资产巡检` }}</p>
         </div>
         <div class="kpi-card" :class="{ danger: postureStats.highFindings > 0 }">
-          <span>累计检出高危风险</span>
+          <span>待处置高危风险</span>
           <strong>{{ postureStats.highFindings }} <small>项</small></strong>
-          <p>共发现 {{ postureStats.totalFindings }} 项安全问题（涉及 {{ postureStats.riskyAgents }} 个对象）</p>
+          <p>共检出 {{ postureStats.totalFindings }} 项待关注风险（涉及 {{ postureStats.riskyAgents }} 个对象）</p>
         </div>
       </div>
 
-      <section v-if="riskDistributionBars.length > 0" class="chart-card">
+      <section v-if="riskDistributionBars.length > 1" class="chart-card">
         <div class="chart-card-head">
           <div>
             <h2><BarChart3 :size="15" />各智能体风险分布排行</h2>
-            <span>点击任意条形即可进入对应智能体的分栏研判报告</span>
+            <span>点击任意条形即可进入「风险与修复」处置对应检测产物</span>
           </div>
           <div class="chart-legend">
             <span><i class="legend-dot high" />高风险</span>
@@ -199,22 +270,20 @@ const riskDistributionBars = computed(() => {
       </section>
 
       <section class="discovery-results-panel" aria-label="智能体发现结果">
-        <div class="discovery-toolbar">
+        <div v-if="targets.length > 1 || activeGroup !== 'all'" class="discovery-toolbar">
           <div class="chip-bar" role="tablist" aria-label="资产分类筛选">
             <button type="button" class="filter-chip" :class="{ active: activeGroup === 'all' }" @click="activeGroup = 'all'">
               全部 ({{ targets.length }})
             </button>
-            <button type="button" class="filter-chip" :class="{ active: activeGroup === 'coding' }" @click="activeGroup = 'coding'">
-              编程与 CLI 智能体
-            </button>
-            <button type="button" class="filter-chip" :class="{ active: activeGroup === 'desktop' }" @click="activeGroup = 'desktop'">
-              桌面与 IDE 宿主
-            </button>
-            <button type="button" class="filter-chip" :class="{ active: activeGroup === 'project' }" @click="activeGroup = 'project'">
-              项目工作区 ({{ projectWorkspaceCount }})
-            </button>
-            <button type="button" class="filter-chip" :class="{ active: activeGroup === 'ecosystem' }" @click="activeGroup = 'ecosystem'">
-              Skill 与 MCP 生态
+            <button
+              v-for="chip in visibleGroupChips"
+              :key="chip.key"
+              type="button"
+              class="filter-chip"
+              :class="{ active: activeGroup === chip.key }"
+              @click="activeGroup = chip.key"
+            >
+              {{ chip.label }} ({{ chip.count }})
             </button>
             <button v-if="postureStats.riskyAgents > 0" type="button" class="filter-chip danger" :class="{ active: activeGroup === 'risky' }" @click="activeGroup = 'risky'">
               存在风险 ({{ postureStats.riskyAgents }})
@@ -252,13 +321,13 @@ const riskDistributionBars = computed(() => {
             <span>
               <template v-if="resultsByTarget[target.id]">
                 <span v-if="resultsByTarget[target.id]!.filesScanned === 0" class="posture-badge neutral">无有效文件</span>
-                <span v-else-if="resultsByTarget[target.id]!.counts.high > 0" class="posture-badge high">
-                  <ShieldAlert :size="12" />{{ resultsByTarget[target.id]!.counts.high }} 高危
+                <span v-else-if="(effectiveForTarget(target.id)?.high ?? 0) > 0" class="posture-badge high">
+                  <ShieldAlert :size="12" />{{ effectiveForTarget(target.id)!.high }} 高危
                 </span>
-                <span v-else-if="resultsByTarget[target.id]!.counts.total > 0" class="posture-badge medium">
-                  {{ resultsByTarget[target.id]!.counts.total }} 风险
+                <span v-else-if="(effectiveForTarget(target.id)?.total ?? 0) > 0" class="posture-badge medium">
+                  {{ effectiveForTarget(target.id)!.total }} 风险
                 </span>
-                <span v-else-if="resultsByTarget[target.id]!.coverage.status === 'partial'" class="posture-badge medium">
+                <span v-else-if="hasSubstantiveCoverageGap(resultsByTarget[target.id]!)" class="posture-badge medium">
                   部分覆盖
                 </span>
                 <span v-else class="posture-badge clean"><CheckCircle2 :size="12" />未见异常</span>
@@ -275,25 +344,129 @@ const riskDistributionBars = computed(() => {
             <span class="mono-cell">{{ target.detectedVersion ?? '—' }}</span>
             <span class="mono-cell">
               <template v-if="resultsByTarget[target.id]">
-                {{ resultsByTarget[target.id]!.filesScanned }} 文件 · {{ resultsByTarget[target.id]!.durationMs }}ms<template v-if="resultsByTarget[target.id]!.coverage.status === 'partial'"> · 部分覆盖</template>
+                {{ resultsByTarget[target.id]!.filesScanned }} 文件 · {{ resultsByTarget[target.id]!.durationMs }}ms<template v-if="hasSubstantiveCoverageGap(resultsByTarget[target.id]!)"> · 部分覆盖</template>
               </template>
               <template v-else>—</template>
             </span>
 
             <span class="row-actions-group">
-              <button v-if="resultsByTarget[target.id]" class="row-action" type="button" @click="emit('view-report', target.id)">
-                <FileText :size="13" />报告
-              </button>
-              <button class="row-action" type="button" :aria-label="`立即扫描 ${target.name}`" @click="emit('quick-scan', target.id)">
-                <ScanLine :size="13" />{{ resultsByTarget[target.id] ? '重扫' : '扫描' }}
-              </button>
-              <button class="icon-ghost-btn" type="button" title="配置增强扫描选项" @click="emit('inspect', target.id)">
-                <Settings2 :size="14" />
+              <template v-if="resultsByTarget[target.id]">
+                <button
+                  :class="(effectiveForTarget(target.id)?.total ?? 0) > 0 ? 'primary-action compact-action' : 'row-action'"
+                  type="button"
+                  @click="emit('view-report', target.id)"
+                >
+                  <Wrench v-if="(effectiveForTarget(target.id)?.total ?? 0) > 0" :size="13" />
+                  <FileText v-else :size="13" />
+                  {{ (effectiveForTarget(target.id)?.total ?? 0) > 0 ? `去修复 (${effectiveForTarget(target.id)!.total})` : '查看产物' }}
+                </button>
+                <button class="row-action" type="button" :aria-label="`重新扫描 ${target.name}`" @click="emit('quick-scan', target.id)">
+                  <ScanLine :size="13" />重扫
+                </button>
+              </template>
+              <button
+                v-else
+                class="primary-action compact-action"
+                type="button"
+                :aria-label="`开始扫描 ${target.name}`"
+                @click="emit('quick-scan', target.id)"
+              >
+                <ScanLine :size="13" />开始扫描
               </button>
             </span>
           </div>
         </div>
       </section>
     </template>
+
+    <!-- Scan Policy Modal (consolidated from former HomeView) -->
+    <div
+      v-if="configOpen"
+      class="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="扫描增强策略设置"
+      @click.self="emit('close-config')"
+    >
+      <div class="modal-card wide">
+        <div class="modal-head">
+          <h2>扫描增强策略（可选开关）</h2>
+          <button type="button" class="icon-ghost-btn" aria-label="关闭" @click="emit('close-config')"><X :size="16" /></button>
+        </div>
+        <p class="modal-summary">核心静态规则默认离线全开；以下增强项默认关闭，按需开启后对下一次扫描生效。</p>
+
+        <div class="side-option-list">
+          <label class="option-card">
+            <Globe :size="18" />
+            <div>
+              <b>OSV.dev 依赖漏洞（CVE）查询</b>
+              <span>联网核对 lockfile / requirements 第三方包漏洞（24h 本地缓存）</span>
+            </div>
+            <input
+              type="checkbox"
+              :checked="options.enableOsvSupplyChain"
+              :disabled="busy"
+              @change="emit('update-option', 'enableOsvSupplyChain', ($event.target as HTMLInputElement).checked)"
+            />
+          </label>
+          <label class="option-card">
+            <Cpu :size="18" />
+            <div>
+              <b>本机 Ollama 离线语义复核</b>
+              <span>仅连接 127.0.0.1:11434 对高疑似提示注入做脱敏二次研判</span>
+            </div>
+            <input
+              type="checkbox"
+              :checked="options.enableOllamaReview"
+              :disabled="busy"
+              @change="emit('update-option', 'enableOllamaReview', ($event.target as HTMLInputElement).checked)"
+            />
+          </label>
+          <label class="option-card">
+            <Database :size="18" />
+            <div>
+              <b>近期会话上下文抽样审查</b>
+              <span>按需扫描 sessions / conversations / history（最多 200 文件，输出脱敏）</span>
+            </div>
+            <input
+              type="checkbox"
+              :checked="options.includeSessionContext"
+              :disabled="busy"
+              @change="emit('update-option', 'includeSessionContext', ($event.target as HTMLInputElement).checked)"
+            />
+          </label>
+          <label class="option-card">
+            <Network :size="18" />
+            <div>
+              <b>MCP 宿主只读运行态核验</b>
+              <span>仅调用受控宿主只读 mcp list 命令核对实际加载服务，绝不启动 MCP 进程</span>
+            </div>
+            <input
+              type="checkbox"
+              :checked="options.probeLiveMcpState"
+              :disabled="busy"
+              @change="emit('update-option', 'probeLiveMcpState', ($event.target as HTMLInputElement).checked)"
+            />
+          </label>
+          <label class="option-card">
+            <FolderCog :size="18" />
+            <div>
+              <b>已安装插件包体深度代码扫描</b>
+              <span>按需抽样扫描宿主 extensions/ 目录源码（最多 300 文件），检测凭据窃取与命令执行</span>
+            </div>
+            <input
+              type="checkbox"
+              :checked="options.includeInstalledExtensions"
+              :disabled="busy"
+              @change="emit('update-option', 'includeInstalledExtensions', ($event.target as HTMLInputElement).checked)"
+            />
+          </label>
+        </div>
+
+        <div class="modal-actions">
+          <button type="button" class="primary-action" @click="emit('close-config')">完成设置</button>
+        </div>
+      </div>
+    </div>
   </section>
 </template>

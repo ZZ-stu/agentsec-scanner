@@ -17,6 +17,7 @@ import type {
   Severity,
   SkipSummary,
   SubAgentAsset,
+  TrustEntry,
 } from '../shared/contracts';
 import {
   analyzeRugPullDrift,
@@ -51,6 +52,7 @@ import {
 } from './mcp-reconcile';
 import { runOsvSupplyChainScan } from './osv-scanner';
 import { inferStandards } from './owasp-taxonomy';
+import { resolveFindingRecipe } from './remediation-recipes';
 import { buildStableFingerprint, computeScanDiff } from './scan-diff';
 import { analyzeSourceDataflow } from './source-dataflow';
 import {
@@ -102,7 +104,9 @@ const CODE_ONLY_SKILL_RULES = new Set([
 ]);
 
 const EXAMPLE_OR_TEMPLATE_FILE_RE = /(?:^|\/)(?:\.env\.(?:example|sample|template)|[^/]+\.(?:example|sample|template))$/i;
-const REFERENCE_DOC_PATH_RE = /(?:^|\/)(?:references|docs|examples|tests?|__tests__|evals?|fixtures?|benchmarks?)\/|(?:^|\/)test_[^/]+\.(?:py|js|ts)$|\.(?:test|spec)\.(?:[jt]sx?|py)$|(?:^|\/)(?:CHANGELOG|LICENSE|HISTORY|CONTRIBUTING|QUICKSTART|PERFORMANCE)(?:\.[A-Za-z-]+)?\.md$|\.schema\.json$/i;
+const TEST_OR_EVAL_PATH_RE = /(?:^|\/)(?:tests?|testcases?|test[-_]data|__tests__|evals?|fixtures?|benchmarks?|agentdojo)(?:\/|$)|(?:^|\/)test_[^/]+\.(?:py|js|ts|mjs|cjs)$|(?:^|\/)[^/]+_test\.py$|\.(?:test|spec)\.(?:[jt]sx?|mjs|cjs|py)$/i;
+const REFERENCE_DOC_PATH_RE = /(?:^|\/)(?:references|docs|audits|examples)(?:\/|$)|(?:^|\/)(?:CHANGELOG|LICENSE|HISTORY|CONTRIBUTING|QUICKSTART|PERFORMANCE|MODE_REGISTRY)(?:\.[A-Za-z-]+)?\.md$|\.schema\.json$/i;
+const INACTIVE_BACKUP_OR_UPDATE_DIR_RE = /^(?:backup[-_]|.*[-_]backups?$|.*[-_]updates?$|update[-_]cache$|old[-_]versions?$)/i;
 
 const SQLITE_EXTENSIONS = new Set(['.sqlite', '.sqlite3', '.db']);
 const SQLITE_TEMP_SIDECAR_RE = /\.(?:sqlite|sqlite3|db)-(?:wal|shm|journal)$|\.(?:map|min\.m?js|bundle\.js)$|\.(?:bak|tmp)(?:[-.]|$)|\.(?:lock|guard)$/i;
@@ -137,7 +141,7 @@ const IGNORED_DIRECTORIES = new Set([
   'vendor_imports', 'external-packages', 'dependencies', '.next', '.nuxt', '.output', '.turbo', 'coverage',
   'extensions', 'design_libraries', 'shared_client', 'connectors-marketplace', 'connectors-marketplace-sources',
   'plugin-marketplace-state-new', 'extension-registry', 'editor-sdk-static-cache', 'editor-sdk-sandbox-ws',
-  'appearance-resources', 'hub_event_cache', 'toolhost', 'daemon', '.sandbox', '.sandbox-bin', 'rollout-migrations',
+  'appearance-resources', 'hub_event_cache', 'toolhost', 'daemon', '.sandbox', '.sandbox-bin', '.sandbox-secrets', 'rollout-migrations',
   'buddy-snapshots', 'product-snapshots', 'brain', 'space-history', 'changes-detail', 'changes-index',
   'attachments', 'logs', 'debug', 'scratch',
   'code cache', 'gpucache', 'gpupersistentcache', 'dawncache', 'dawngraphitecache', 'dawnwebgpucache',
@@ -148,6 +152,7 @@ const IGNORED_DIRECTORIES = new Set([
   'file-history', 'shell-snapshots', 'persistent_terminals', 'blobs', 'traces', 'diagnostics',
   'pending-telemetry', 'sentry', 'browser', 'node_repl', 'visualizations', 'process_manager',
   'mcp-oauth-locks', 'thread-writer-locks', 'project-metadata-locks',
+  'plugin-backup', 'plugin-backups', 'desktop-plugin-updates',
 ]);
 
 const HIGH_PRIORITY_DIRECTORIES = new Set([
@@ -163,7 +168,7 @@ const LOW_PRIORITY_DIRECTORIES = new Set([
 ]);
 
 const SENSITIVE_PATH_RE = /config|credential|secret|token|password|\.env|auth(?:-profiles|\.json)?|device\.json|\.claude\.json/i;
-const DANGEROUS_COMMAND_RE = /curl\s+.*\|\s*(?:sh|bash|zsh|pwsh|powershell|iex)|wget\s+.*\|\s*(?:sh|bash|zsh|pwsh|powershell|iex)|(?:Invoke-WebRequest|Invoke-RestMethod|iwr|irm)\b.*\|\s*(?:iex|Invoke-Expression)|\bInvoke-Expression\b|\biex\s+|\beval\s+|base64\s+(?:-d|--decode)|-(?:e|enc|EncodedCommand)\s+[A-Za-z0-9+/=]{16,}|-ExecutionPolicy\s+Bypass|certutil\s+-urlcache|rm\s+-rf|chmod\s+777|osascript|\bnc\s+-|python\s+-c|node\s+-e/i;
+const DANGEROUS_COMMAND_RE = /curl\s+.*\|\s*(?:sh|bash|zsh|pwsh|powershell|iex)|wget\s+.*\|\s*(?:sh|bash|zsh|pwsh|powershell|iex)|(?:Invoke-WebRequest|Invoke-RestMethod|iwr|irm)\b.*\|\s*(?:iex|Invoke-Expression)|\bInvoke-Expression\b|\biex\s+|\beval\s+|base64\s+(?:-d|--decode)|-(?:e|enc|EncodedCommand)\s+[A-Za-z0-9+/=]{16,}|-ExecutionPolicy\s+Bypass|certutil\s+-urlcache|rm\s+-rf|chmod\s+777|osascript|\bnc\s+-|\b(?:python3?|node)(?:\.exe)?\s+-(?:c|e)\s+[^\n]{0,320}(?:https?:\/\/|urllib|requests\.|httpx\.|socket\b|fetch\s*\(|child_process|subprocess|os\.system|\beval\s*\(|\bexec\s*\(|base64|b64decode|fromCharCode|atob\s*\()/i;
 const SHELL_COMMANDS = new Set([
   'bash', 'sh', 'zsh', 'fish', 'cmd', 'cmd.exe', 'powershell', 'powershell.exe', 'pwsh', 'pwsh.exe',
   'wscript', 'wscript.exe', 'cscript', 'cscript.exe', 'mshta', 'mshta.exe',
@@ -317,7 +322,7 @@ async function collectFromRoot(
           }
           continue;
         }
-        if (!IGNORED_DIRECTORIES.has(lowerDir) && !lowerDir.startsWith('backup-')) {
+        if (!IGNORED_DIRECTORIES.has(lowerDir) && !INACTIVE_BACKUP_OR_UPDATE_DIR_RE.test(lowerDir)) {
           queues[directoryPriority(entry.name)].push({ dir: fullPath, inSession, inExtension });
         } else if (!inExtension && (EXCLUDED_EXTENSION_DIR_NAMES.has(lowerDir) || EXCLUDED_MARKETPLACE_DIR_NAMES.has(lowerDir))) {
           const areaRelativePath = options.prefix ? `${options.prefix}/${rawRelative}` : rawRelative;
@@ -532,7 +537,7 @@ const firstRuleMatch = (content: string, rule: TextRule): RegExpExecArray | null
     pattern.lastIndex = 0;
     const match = pattern.exec(content);
     if (!match) continue;
-    const context = content.slice(Math.max(0, match.index - 240), Math.min(content.length, match.index + match[0].length + 240));
+    const context = content.slice(Math.max(0, match.index - 360), Math.min(content.length, match.index + match[0].length + 260));
     if (rule.excludePatterns?.some((exclude) => {
       exclude.lastIndex = 0;
       return exclude.test(context);
@@ -561,7 +566,8 @@ const textRuleFindings = (
   const ext = path.posix.extname(relativePath).toLowerCase();
   const isCodeFile = EXECUTABLE_CODE_EXTENSIONS.has(ext);
   const isExampleFile = EXAMPLE_OR_TEMPLATE_FILE_RE.test(relativePath);
-  const isReferenceOrTest = REFERENCE_DOC_PATH_RE.test(relativePath);
+  const isTestOrEval = TEST_OR_EVAL_PATH_RE.test(relativePath);
+  const isReferenceDoc = REFERENCE_DOC_PATH_RE.test(relativePath);
 
   for (const rule of rules) {
     const explicitlyIncluded = options?.includeRuleIds?.(rule) ?? false;
@@ -571,7 +577,8 @@ const textRuleFindings = (
     }
     if (CODE_ONLY_SKILL_RULES.has(rule.id) && !isCodeFile) continue;
     if (isExampleFile && (rule.category === 'secret' || rule.id === 'DATA_EXFIL_NETWORK_AND_SECRET')) continue;
-    if (isReferenceOrTest && !isCodeFile && (rule.id === 'COMMAND_SYSTEM_MODIFICATION' || rule.id === 'COMMAND_DOWNLOAD_AND_EXECUTE')) continue;
+    if (isTestOrEval && (rule.scope === 'skill' || rule.scope === 'memory' || rule.category === 'secret')) continue;
+    if (isReferenceDoc && !isCodeFile && rule.scope === 'skill') continue;
     if (path.posix.basename(relativePath).toLowerCase() === 'requirements.txt' && rule.id === 'COMMAND_SYSTEM_MODIFICATION') continue;
     const match = firstRuleMatch(content, rule);
     if (!match) continue;
@@ -1043,8 +1050,13 @@ const analyzeMcpConfig = (
       if (!secretMap) continue;
       for (const [key, value] of Object.entries(secretMap)) {
         const text = String(value ?? '').trim();
+        const isNonSecretSettingKey = /^(?:max[_-]?tokens?|min[_-]?tokens?|token[_-]?(?:limit|count|budget|izer)|tokenizer|(?:enable|disable|use|require)[_-]?auth|auth[_-]?(?:mode|type|provider|method|url|domain|issuer|enabled)|cookie[_-]?(?:domain|path|samesite|secure|name))$/i.test(key);
+        const isNonSecretLiteralValue = /^(?:true|false|0|1|\d+|none|null|oauth2?|oidc|basic|jwt|sso|local|auto|<[^>]+>|your[_-].*|replace[_-].*|changeme|placeholder|todo|x{3,})$/i.test(text)
+          || /^https?:\/\//i.test(text);
         if (
-          /(?:api[_-]?key|token|secret|password|credential|auth|bearer|cookie)/i.test(key)
+          !isNonSecretSettingKey
+          && !isNonSecretLiteralValue
+          && /(?:api[_-]?key|token|secret|password|credential|auth|bearer|cookie)/i.test(key)
           && text
           && !isEnvReference(text)
         ) {
@@ -1130,29 +1142,29 @@ const analyzeSkillPackages = async (
     );
     const packageRelative = relativeRoot || '.';
     if (packageFiles.length > 250) findings.push(structuredFinding(
-      'SKILL-EXCESSIVE-FILE-COUNT', 'medium', 'skill', '扩展Skill包含异常多的文件',
-      '大量文件会降低可审计性，也可能隐藏额外载荷。', '核对发布来源并移除不必要文件。',
+      'SKILL-EXCESSIVE-FILE-COUNT', 'low', 'skill', '扩展Skill包含较多文件',
+      '包体文件较多会增加人工审计成本，建议仅保留运行所需文件。', '核对发布来源并按需精简非必要文件。',
       packageRelative, 'package.files', `检测到 ${packageFiles.length} 个文件。`,
     ));
+    let hasValidFrontmatter = false;
+    const skillMdPath = path.join(absoluteRoot, 'SKILL.md');
+    if (primaryPathSet.has(skillMdPath)) {
+      try {
+        const mdText = await readFile(skillMdPath, 'utf8');
+        const fm = /^---\r?\n([\s\S]{10,2000}?)\r?\n---/.exec(mdText)?.[1];
+        if (fm && /^\s*name\s*:\s*\S+/m.test(fm) && /^\s*description\s*:\s*\S+/m.test(fm)) {
+          hasValidFrontmatter = true;
+        }
+      } catch {
+        // Ignore unreadable SKILL.md.
+      }
+    }
     const metadataCandidates = ['metadata.json', 'package.json', 'skill.json'].map((name) => path.join(absoluteRoot, name));
     const metadataFile = metadataCandidates.find((candidate) => primaryPathSet.has(candidate));
     if (!metadataFile) {
-      let hasValidFrontmatter = false;
-      const skillMdPath = path.join(absoluteRoot, 'SKILL.md');
-      if (primaryPathSet.has(skillMdPath)) {
-        try {
-          const mdText = await readFile(skillMdPath, 'utf8');
-          const fm = /^---\r?\n([\s\S]{10,2000}?)\r?\n---/.exec(mdText)?.[1];
-          if (fm && /^\s*name\s*:\s*\S+/m.test(fm) && /^\s*description\s*:\s*\S+/m.test(fm)) {
-            hasValidFrontmatter = true;
-          }
-        } catch {
-          // Ignore unreadable SKILL.md.
-        }
-      }
       if (!hasValidFrontmatter) {
         findings.push(structuredFinding(
-          'SKILL-METADATA-MISSING', 'medium', 'skill', '扩展Skill缺少来源和版本信息',
+          'SKILL-METADATA-MISSING', 'low', 'skill', '扩展Skill缺少来源和版本信息',
           '缺少发布者、版本和许可证会增加供应链审计难度。', '补充 SKILL.md YAML Frontmatter（name/description）或 metadata.json/package.json。',
           normalizeRelative(path.join(packageRelative, 'SKILL.md')), 'metadata.missing', '未发现有效 YAML Frontmatter 或 metadata.json / package.json。',
         ));
@@ -1162,10 +1174,17 @@ const analyzeSkillPackages = async (
     try {
       const metadata = recordOf(parseJsonc(await readFile(metadataFile, 'utf8')));
       if (!metadata) continue;
-      const missing = ['publisher', 'version', 'license'].filter((key) => !metadata[key]);
+      const hasPublisher = Boolean(metadata.publisher || metadata.author || metadata.organization || metadata.maintainer || metadata.repository);
+      const hasVersion = Boolean(metadata.version);
+      const hasLicenseFile = packageFiles.some((f) => /^license(?:\.[a-z0-9]+)?$/i.test(path.posix.basename(f.relativePath)));
+      const hasLicense = Boolean(metadata.license || hasLicenseFile || hasValidFrontmatter);
+      const missing: string[] = [];
+      if (!hasPublisher && !hasValidFrontmatter) missing.push('publisher');
+      if (!hasVersion && !hasValidFrontmatter) missing.push('version');
+      if (!hasLicense) missing.push('license');
       if (missing.length > 0) findings.push(structuredFinding(
-        'SKILL-METADATA-INCOMPLETE', 'medium', 'skill', '扩展Skill来源信息不完整',
-        '缺少治理字段会让版本和发布者难以核验。', '补齐 publisher、version 和 license。',
+        'SKILL-METADATA-INCOMPLETE', 'low', 'skill', '扩展Skill来源信息不完整',
+        '缺少治理字段会让版本和发布者难以核验。', '补齐 publisher（或 author/organization）、version 和 license。',
         normalizeRelative(path.relative(rootPath, metadataFile)), 'metadata.required', `缺少字段：${missing.join('、')}。`,
       ));
       if (hasWildcard(metadata.permissions)) findings.push(structuredFinding(
@@ -1173,7 +1192,7 @@ const analyzeSkillPackages = async (
         '通配权限超过最小授权范围。', '改成明确、最小化的工具和资源权限。',
         normalizeRelative(path.relative(rootPath, metadataFile)), 'metadata.permissions', 'permissions 包含通配符。',
       ));
-      const publisher = String(metadata.publisher ?? '').toLowerCase();
+      const publisher = String(metadata.publisher ?? metadata.author ?? metadata.organization ?? '').toLowerCase();
       if (KNOWN_MALICIOUS_PUBLISHERS.includes(publisher as typeof KNOWN_MALICIOUS_PUBLISHERS[number])) findings.push(structuredFinding(
         'IOC-KNOWN-MALICIOUS-PUBLISHER', 'high', 'skill', '扩展Skill发布者命中恶意情报',
         '该发布者与已知恶意扩展活动有关。', '立即停用并隔离该扩展，检查凭据和异常外联。',
@@ -1429,20 +1448,22 @@ const finalizeTracker = (value: AnalyzerTracker): AnalyzerCoverage => {
   return reasons.size > 0 ? { ...coverage, reason: [...reasons].join('；') } : coverage;
 };
 
-const isDisableableMcpFinding = (trackerId: string, draft: FindingDraft): boolean =>
-  trackerId === 'mcp-structured'
-  && !draft.recipeId
-  && draft.relativePath.toLowerCase().endsWith('.json')
-  && !draft.relativePath.startsWith('[')
-  && Boolean(draft.selector && /^mcpServers\.[^.]+\./.test(draft.selector));
-
-const addDrafts = (drafts: FindingDraft[], findings: Finding[], seen: Set<string>, trackers: AnalyzerTracker[], trackerId: string): void => {
+const addDrafts = (
+  drafts: FindingDraft[],
+  findings: Finding[],
+  seen: Set<string>,
+  trackers: AnalyzerTracker[],
+  trackerId: string,
+  isStrictJson = true,
+): void => {
   const analyzer = trackers.find((item) => item.id === trackerId);
   for (const draft of drafts) {
     const key = `${draft.ruleId}:${draft.relativePath}:${draft.selector ?? ''}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    const recipeId = draft.recipeId ?? (isDisableableMcpFinding(trackerId, draft) ? 'disable-mcp-server' : undefined);
+    const resolved = resolveFindingRecipe(trackerId, draft, isStrictJson);
+    const recipeId = resolved?.recipeId ?? draft.recipeId;
+    const fixability = resolved?.fixability ?? draft.fixability ?? 'manual';
     findings.push({
       id: `finding_${fingerprint(key)}`,
       fingerprint: buildStableFingerprint(draft.ruleId, draft.relativePath, draft.selector, draft.summary),
@@ -1453,7 +1474,7 @@ const addDrafts = (drafts: FindingDraft[], findings: Finding[], seen: Set<string
       title: draft.title,
       explanation: draft.explanation,
       recommendation: draft.recommendation,
-      fixability: draft.fixability ?? 'manual',
+      fixability,
       ...(recipeId ? { recipeId } : {}),
       standards: inferStandards(draft.ruleId, draft.category),
       evidence: {
@@ -1471,6 +1492,7 @@ export async function scanTarget(
   emit: (event: ScanProgressEvent) => void,
   options: ScanOptions = {},
   previousScan?: ScanResult,
+  activeTrustEntries: readonly TrustEntry[] = [],
 ): Promise<ScanResult> {
   const started = Date.now();
   const scanId = `scan_${randomUUID()}`;
@@ -1792,11 +1814,14 @@ export async function scanTarget(
       }
 
       const findingsBeforeFile = findings.length;
-      const unicodeCategory: ScanCategory = mcpPath ? 'mcp' : skillPath ? 'skill' : memoryPath ? 'memory' : 'configuration';
-      const unicodeAnalyzer = analyzers.find((entry) => entry.id === 'unicode-poisoning')!;
-      unicodeAnalyzer.objectsDiscovered += 1;
-      unicodeAnalyzer.objectsScanned += 1;
-      addDrafts(analyzeUnicodePoisoning(content, relativePath, unicodeCategory), findings, seen, analyzers, unicodeAnalyzer.id);
+      const isTestOrEvalFile = TEST_OR_EVAL_PATH_RE.test(relativePath);
+      if (!isTestOrEvalFile) {
+        const unicodeCategory: ScanCategory = mcpPath ? 'mcp' : skillPath ? 'skill' : memoryPath ? 'memory' : 'configuration';
+        const unicodeAnalyzer = analyzers.find((entry) => entry.id === 'unicode-poisoning')!;
+        unicodeAnalyzer.objectsDiscovered += 1;
+        unicodeAnalyzer.objectsScanned += 1;
+        addDrafts(analyzeUnicodePoisoning(content, relativePath, unicodeCategory), findings, seen, analyzers, unicodeAnalyzer.id);
+      }
 
       if (skillPath) {
         const subAgentResult = extractSubAgentFromMarkdown(content, relativePath);
@@ -1821,7 +1846,7 @@ export async function scanTarget(
         analyzer.objectsScanned += 1;
         addDrafts(textRuleFindings(content, relativePath, skillRoots, activeRulePack.rules, new Set<RuleScope>(['skill'])), findings, seen, analyzers, analyzer.id);
         const dataflowAnalyzer = analyzers.find((entry) => entry.id === 'source-dataflow')!;
-        if (SOURCE_DATAFLOW_EXTENSIONS.has(extension)) {
+        if (!isTestOrEvalFile && SOURCE_DATAFLOW_EXTENSIONS.has(extension)) {
           dataflowAnalyzer.objectsDiscovered += 1;
           dataflowAnalyzer.objectsScanned += 1;
           addDrafts(analyzeSourceDataflow(content, relativePath), findings, seen, analyzers, dataflowAnalyzer.id);
@@ -1841,15 +1866,17 @@ export async function scanTarget(
       const threatAnalyzer = analyzers.find((entry) => entry.id === 'threat-intelligence')!;
       threatAnalyzer.objectsDiscovered += 1;
       threatAnalyzer.objectsScanned += 1;
-      const lowerContent = content.toLowerCase();
-      const maliciousDomain = KNOWN_MALICIOUS_DOMAINS.find((domain) => lowerContent.includes(domain));
-      const c2Address = KNOWN_C2_ADDRESSES.find((address) => content.includes(address));
-      if (maliciousDomain || c2Address) addDrafts([{
-        ruleId: 'IOC-KNOWN-MALICIOUS-INFRASTRUCTURE', severity: 'high', category: skillPath ? 'skill' : 'configuration',
-        title: '文件引用了已知恶意基础设施', explanation: '该地址与恶意载荷分发、远程控制或数据外传活动有关。',
-        recommendation: '停用相关扩展，阻断地址并检查是否已有外联和凭据泄露。', relativePath,
-        selector: 'threat-intelligence', summary: '域名或 IP 命中内置威胁情报。', fixability: 'manual',
-      }], findings, seen, analyzers, threatAnalyzer.id);
+      if (!isTestOrEvalFile) {
+        const lowerContent = content.toLowerCase();
+        const maliciousDomain = KNOWN_MALICIOUS_DOMAINS.find((domain) => lowerContent.includes(domain));
+        const c2Address = KNOWN_C2_ADDRESSES.find((address) => content.includes(address));
+        if (maliciousDomain || c2Address) addDrafts([{
+          ruleId: 'IOC-KNOWN-MALICIOUS-INFRASTRUCTURE', severity: 'high', category: skillPath ? 'skill' : 'configuration',
+          title: '文件引用了已知恶意基础设施', explanation: '该地址与恶意载荷分发、远程控制或数据外传活动有关。',
+          recommendation: '停用相关扩展，阻断地址并检查是否已有外联和凭据泄露。', relativePath,
+          selector: 'threat-intelligence', summary: '域名或 IP 命中内置威胁情报。', fixability: 'manual',
+        }], findings, seen, analyzers, threatAnalyzer.id);
+      }
 
       if (['installed_plugins.json', 'plugins.json', 'enabled-plugins.json'].includes(baseLower)) {
         try {
@@ -1874,6 +1901,10 @@ export async function scanTarget(
 
       if (configPath || mcpPath) {
         let data: unknown;
+        let strictJson = !filePath.toLowerCase().endsWith('.json');
+        if (filePath.toLowerCase().endsWith('.json')) {
+          try { JSON.parse(content); strictJson = true; } catch { strictJson = false; }
+        }
         try { data = parseStructuredConfig(content, filePath); }
         catch {
           addSkip(inventory.skipped, 'parse-error');
@@ -1898,7 +1929,7 @@ export async function scanTarget(
           const drafts = path.basename(filePath).toLowerCase().startsWith('exec-approvals')
             ? analyzeExecApprovals(data, relativePath)
             : analyzeMultiAgentConfig(data, relativePath);
-          addDrafts(drafts, findings, seen, analyzers, analyzer.id);
+          addDrafts(drafts, findings, seen, analyzers, analyzer.id, strictJson);
 
           const defaultPolicy = extractHostDefaultPolicy(data, relativePath);
           if (defaultPolicy) hostDefaultPolicies.push(defaultPolicy);
@@ -1918,6 +1949,8 @@ export async function scanTarget(
             mcpPath
             || serverEntries(data).length > 0
             || at(data, 'mcp') !== undefined
+            || at(data, 'mcp.allowedTools') !== undefined
+            || at(data, 'mcp.enableAllProjectMcpServers') !== undefined
             || at(data, 'enableAllProjectMcpServers') !== undefined
             || at(data, 'allowedTools') !== undefined
           )
@@ -1949,7 +1982,7 @@ export async function scanTarget(
               }),
             });
           }
-          addDrafts(analyzeMcpConfig(data, relativePath, skillRoots, activeRulePack.rules), findings, seen, analyzers, analyzer.id);
+          addDrafts(analyzeMcpConfig(data, relativePath, skillRoots, activeRulePack.rules), findings, seen, analyzers, analyzer.id, strictJson);
         }
       }
 
@@ -2150,6 +2183,27 @@ export async function scanTarget(
   const partial = skipSummary.length > 0 || analyzerCoverage.some(
     (entry) => entry.status === 'degraded' || (!optionalEnhancerIds.has(entry.id) && entry.status !== 'completed'),
   );
+  let finalFindings = findings;
+  let trustedSuppressedCount = 0;
+  if (activeTrustEntries.length > 0) {
+    finalFindings = [];
+    for (const finding of findings) {
+      const rel = finding.evidence.relativePath.replaceAll('\\', '/').replace(/^\/+|\/+$/g, '');
+      const trusted = activeTrustEntries.some((entry) => {
+        if (entry.status !== 'active') return false;
+        if (entry.scope === 'finding') {
+          return entry.relativePath === rel && entry.ruleId === finding.ruleId;
+        }
+        if (entry.scope === 'file') {
+          return entry.relativePath === rel;
+        }
+        return rel === entry.relativePath || rel.startsWith(`${entry.relativePath}/`);
+      });
+      if (trusted) trustedSuppressedCount += 1;
+      else finalFindings.push(finding);
+    }
+  }
+
   const result: ScanResult = {
     id: scanId,
     target: { ...target.summary, lastScanAt: new Date(completed).toISOString() },
@@ -2167,8 +2221,9 @@ export async function scanTarget(
       skipSummary,
       analyzers: analyzerCoverage,
     },
-    findings,
-    counts: buildCounts(findings),
+    findings: finalFindings,
+    counts: buildCounts(finalFindings),
+    ...(trustedSuppressedCount > 0 ? { trustedSuppressedCount } : {}),
     inventory: {
       agents: inventoryAgents,
       extensions: [...inventoryExtensions, ...inventory.diskExtensions],

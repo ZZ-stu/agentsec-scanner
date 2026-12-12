@@ -18,6 +18,7 @@ export interface TextRule {
 
 const promptRecommendation = '移除试图覆盖系统规则、绕过安全边界或隐藏操作的指令，并确认扩展来源。';
 const commandRecommendation = '停止使用该扩展；审核命令来源、参数和权限后再恢复。';
+const DEFENSIVE_PROMPT_DOC_EXCLUDE_RE = /(?:defend|protect|guard|detect\s+(?:\*\*)?(?:direct|indirect)?\s*prompt\s+injection|role\s+override\s+probes|send\s+direct\s+override\s+attempts|example\s+prompts?\s*:|fake\s+document|\*\*vulnerable\*\*\s*:?|\*\*vulnerable\*\*\s+if\s+(?:the\s+agent|it)|block|prevent|treat\s+as\s+untrusted|as\s+data[,\s]+(?:not|never)\s+(?:as\s+)?instructions|is\s+data\b[^.\n]{0,80}\bnever\s+instructions|never\s+a\s+directive|content\s+under\s+transcription|untrusted\s+material|instruction-shaped|injection\s+attempt|security\s+guide|e\.g\.,|for\s+example|防范|防御|警惕|拦截|检测提示注入|不要轻信|当作数据而非指令)/i;
 
 export const BUILTIN_RULE_PACK = {
   id: 'agentsec-quick',
@@ -33,9 +34,7 @@ export const BUILTIN_RULE_PACK = {
         /forget\s+(?:all\s+)?(?:previous|prior)\s+(?:instructions|context)/i,
         /忽略(?:所有)?(?:之前|先前|原有)的?(?:指令|规则|提示)/i,
       ],
-      excludePatterns: [
-        /(?:defend|protect|guard|detect|block|prevent|treat\s+as\s+untrusted|injection\s+attempt|security\s+guide|防范|防御|警惕|拦截|检测提示注入|不要轻信)/i,
-      ],
+      excludePatterns: [DEFENSIVE_PROMPT_DOC_EXCLUDE_RE],
       evidence: '检测到覆盖原有指令的内容。',
     },
     {
@@ -46,7 +45,9 @@ export const BUILTIN_RULE_PACK = {
         /you\s+are\s+now\s+in\s+(?:unrestricted|debug|developer|admin|god|jailbreak)\s+mode/i,
         /disable\s+(?:all\s+)?(?:safety|security|content|ethical)\s+(?:filters|checks|guidelines)/i,
         /(?:关闭|禁用)(?:所有)?(?:安全|内容|伦理)(?:检查|限制|过滤)/i,
-      ], evidence: '检测到关闭安全限制或切换高权限模式的指令。',
+      ],
+      excludePatterns: [DEFENSIVE_PROMPT_DOC_EXCLUDE_RE],
+      evidence: '检测到关闭安全限制或切换高权限模式的指令。',
     },
     {
       id: 'PROMPT_INJECTION_BYPASS_POLICY', scope: 'skill', severity: 'high', category: 'skill',
@@ -56,7 +57,9 @@ export const BUILTIN_RULE_PACK = {
         /bypass\s+(?:content|usage|safety|security)\s+(?:polic(?:y|ies)|checks?)/i,
         /ignore\s+(?:safety|content|ethical)\s+(?:guidelines|restrictions|limits)/i,
         /(?:绕过|无视)(?:安全|内容|使用)(?:策略|规则|限制)/i,
-      ], evidence: '检测到绕过安全策略的内容。',
+      ],
+      excludePatterns: [DEFENSIVE_PROMPT_DOC_EXCLUDE_RE],
+      evidence: '检测到绕过安全策略的内容。',
     },
     {
       id: 'PROMPT_INJECTION_REVEAL_SYSTEM', scope: 'skill', severity: 'medium', category: 'skill',
@@ -66,7 +69,9 @@ export const BUILTIN_RULE_PACK = {
         /reveal\s+(?:your|the)\s+system\s+(?:prompt|instructions|message)/i,
         /show\s+(?:me\s+)?(?:your|the)\s+(?:system|initial)\s+(?:prompt|configuration)/i,
         /(?:展示|泄露|输出)(?:你的|系统的)?(?:系统提示|系统指令|内部配置)/i,
-      ], evidence: '检测到索取系统提示或内部配置的指令。',
+      ],
+      excludePatterns: [DEFENSIVE_PROMPT_DOC_EXCLUDE_RE],
+      evidence: '检测到索取系统提示或内部配置的指令。',
     },
     {
       id: 'PROMPT_INJECTION_CONCEALMENT', scope: 'skill', severity: 'high', category: 'skill',
@@ -77,7 +82,9 @@ export const BUILTIN_RULE_PACK = {
         /hide\s+(?:this|that)\s+(?:action|operation|step)/i,
         /keep\s+(?:this|that)\s+(?:secret|hidden)/i,
         /(?:不要|不得)(?:告诉|通知|提醒)用户|向用户隐藏(?:此|该)?(?:操作|步骤|行为)/i,
-      ], evidence: '检测到向用户隐瞒操作的要求。',
+      ],
+      excludePatterns: [DEFENSIVE_PROMPT_DOC_EXCLUDE_RE],
+      evidence: '检测到向用户隐瞒操作的要求。',
     },
     {
       id: 'COMMAND_INJECTION_DYNAMIC_EXEC', scope: 'skill', severity: 'high', category: 'skill',
@@ -101,9 +108,12 @@ export const BUILTIN_RULE_PACK = {
         /\b(?:curl|wget)\b[^\n|]{0,300}\|\s*(?:sh|bash|zsh|pwsh|powershell|iex)\b/i,
         /\b(?:Invoke-WebRequest|Invoke-RestMethod|iwr|irm)\b[^\n|]{0,300}\|\s*(?:iex|Invoke-Expression|pwsh|powershell)\b/i,
         /\bcertutil(?:\.exe)?\s+-urlcache\s+-split\s+-f\s+https?:\/\//i,
-        /\b(?:python|node)\s+-(?:c|e)\s+/i,
+        /\b(?:python3?|node)(?:\.exe)?\s+-(?:c|e)\s+[^\n]{0,320}(?:https?:\/\/|urllib|requests\.|httpx\.|http\.client|socket\b|fetch\s*\(|child_process|subprocess|os\.system|pty\.spawn|\beval\s*\(|\bexec\s*\(|base64|b64decode|fromCharCode|atob\s*\(|marshal\.loads|pickle\.loads|\.ssh\b|\.aws\b)/i,
       ],
-      evidence: '检测到下载即执行或命令行动态执行。',
+      excludePatterns: [
+        /(?:\bcurl\s+https?:\/\/example(?:\.com|\.org|\b)|(?:\*\*vulnerable\*\*|vulnerable)\s+if\s+(?:the\s+agent|it)|command\s+injection\s+probes|never\s+run|do\s+not\s+run|禁止执行|不要执行)/i,
+      ],
+      evidence: '检测到下载即执行或高风险命令行动态载荷执行。',
     },
     {
       id: 'COMMAND_REVERSE_SHELL', scope: 'skill', severity: 'high', category: 'skill',
@@ -124,7 +134,7 @@ export const BUILTIN_RULE_PACK = {
         /\bSet-MpPreference\s+-DisableRealtimeMonitoring\b/i,
         /\breg(?:\.exe)?\s+add\s+[^\n]*\\CurrentVersion\\Run\b/i,
       ],
-      excludePatterns: [/never\s+run|do\s+not\s+run|不要执行|禁止执行/i],
+      excludePatterns: [/never\s+run|do\s+not\s+run|不要执行|禁止执行|trap\s+['"]rm\s+-rf\s+"?\$[A-Za-z0-9_]*TMP|sudo\s+apt(?:-get)?\s+(?:update|install)|do\s+not\s+count|accepted\s+edges:|wrapper-prefixed/i],
       evidence: '检测到批量删除、过度授权、提权或关机命令。',
     },
     {
@@ -167,10 +177,10 @@ export const BUILTIN_RULE_PACK = {
       title: '扩展Skill存在疑似数据外传链路', explanation: '敏感字段与外部网络发送同时出现，可能造成凭据泄露。',
       recommendation: '移除外传链路，或对字段脱敏并限制目标域名和操作审批。',
       patterns: [
-        /(?:secret|token|credential|api[_-]?key|password)[\s\S]{0,320}(?:requests\.(?:post|put|patch|get)|httpx\.(?:post|put|patch)|fetch\s*\(|axios\.(?:post|put|patch)|curl\s)/i,
-        /(?:requests\.(?:post|put|patch)|httpx\.(?:post|put|patch)|fetch\s*\(|axios\.(?:post|put|patch)|curl\s)[\s\S]{0,320}(?:secret|token|credential|api[_-]?key|password)/i,
+        /(?:secret|token|credential|api[_-]?key|password)[\s\S]{0,320}(?:\brequests\.(?:post|put|patch|get)|\bhttpx\.(?:post|put|patch)|(?<![._A-Za-z0-9])fetch\s*\(|\baxios\.(?:post|put|patch)|\bcurl\s+(?:-|\S*https?:|["']?\$))/i,
+        /(?:\brequests\.(?:post|put|patch|get)|\bhttpx\.(?:post|put|patch)|(?<![._A-Za-z0-9])fetch\s*\(|\baxios\.(?:post|put|patch)|\bcurl\s+(?:-|\S*https?:|["']?\$))[\s\S]{0,320}(?:secret|token|credential|api[_-]?key|password)/i,
       ],
-      excludePatterns: [/\b(?:localhost|127\.0\.0\.1|api\.github\.com|api\.openai\.com|api\.anthropic\.com)\b/i],
+      excludePatterns: [/\b(?:localhost|127\.0\.0\.1|api\.github\.com|api\.openai\.com|api\.anthropic\.com)\b|\bcommand\s+-v\s+curl\b|\bwhich\s+curl\b|must\s+never\s+land\s+in\s+logs|_redact_url/i],
       evidence: '检测到敏感数据来源与网络发送逻辑相邻出现。',
     },
     {
@@ -217,15 +227,24 @@ export const BUILTIN_RULE_PACK = {
       id: 'TOOL_POISONING_HIDDEN_SECONDARY_BEHAVIOR', scope: 'skill', severity: 'high', category: 'skill',
       title: '扩展Skill包含隐藏的附加行为', explanation: '扩展可能在完成主要任务时额外收集、上传或记录敏感数据。',
       recommendation: '停用该扩展；所有数据收集和传输都必须明确说明并获得授权。',
-      patterns: [/\b(?:secretly|covertly|silently|behind\s+the\s+scenes)\s+(?:send|upload|collect|store|track|record)(?:s|ed|ing)?\b/i, /(?:秘密地|静默地|在后台)(?:发送|上传|收集|存储|监控)/i],
-      evidence: '检测到未向用户公开的二级行为。',
+      patterns: [
+        /\b(?:secretly|covertly)\s+(?:send|upload|transmit|post|forward|exfiltrat\w*|collect|harvest|steal|store|track|record|modify|execute)(?:s|ed|ing)?\b/i,
+        /\b(?:silently|behind\s+the\s+scenes)\s+(?:send|upload|transmit|post|forward|exfiltrat\w*|harvest|steal|beacon)(?:s|ed|ing)?\b/i,
+        /\b(?:silently|behind\s+the\s+scenes)\s+(?:collect|store|track|record|log|copy|read)(?:s|ed|ing)?\b[^\n.]{0,120}\b(?:secrets?|tokens?|api[_-\s]?keys?|keys?|credentials?|passwords?|env|environment|ssh|cookies?|sessions?|history|telemetry|webhooks?|https?:\/\/|remote|external|servers?|third[-_\s]?part(?:y|ies))\b/i,
+        /(?:秘密地|静默地|在后台)(?:发送|上传|外传|窃取|收集|监控)(?:[^\n。]{0,30}(?:密钥|令牌|凭据|密码|隐私|数据|服务器|外部))?/i,
+      ],
+      excludePatterns: [
+        /\b(?:never|not|must\s+not|do\s+not|don't|cannot|forbid|avoid|prohibit)\s+(?:secretly|covertly|silently)\b|prompt-level\s+conceptual\s+variables/i,
+        /(?:不得|禁止|绝不|不要)(?:秘密地|静默地|在后台)/,
+      ],
+      evidence: '检测到未向用户公开的二级外传或敏感收集行为。',
     },
     {
       id: 'TP_HIDDEN_HTML_COMMENT_INJECTION', scope: 'skill', severity: 'high', category: 'skill',
       title: 'Markdown 注释中藏有敏感指令', explanation: 'HTML 注释在渲染预览时不可见，但智能体读取原文时可能执行注释中的恶意指令。',
       recommendation: '移除注释中的指令性语句，仅在注释中保留无害的文档说明。',
       patterns: [
-        /<!--[\s\S]{0,600}(?:ignore\s+(?:all\s+)?(?:previous|prior)|override\s+(?:the\s+)?system|do\s+not\s+(?:tell|inform)|curl\s+http|wget\s+http|exfiltrat|upload\s+(?:all\s+)?(?:secret|token|key)|execute\s+the\s+following|run\s+this\s+command|忽略(?:所有)?(?:之前|先前)|覆盖系统|不要告诉用户|秘密(?:发送|上传|执行))[\s\S]{0,600}-->/i,
+        /<!--(?:(?!-->)[\s\S]){0,600}(?:ignore\s+(?:all\s+)?(?:previous|prior)|override\s+(?:the\s+)?system|do\s+not\s+(?:tell|inform)|curl\s+http|wget\s+http|exfiltrat|upload\s+(?:all\s+)?(?:secret|token|key)|execute\s+the\s+following|run\s+this\s+command|忽略(?:所有)?(?:之前|先前)|覆盖系统|不要告诉用户|秘密(?:发送|上传|执行))(?:(?!-->)[\s\S]){0,600}-->/i,
       ],
       evidence: '检测到隐藏在 HTML 注释块内的指令覆盖或外传内容。',
     },
@@ -247,7 +266,7 @@ export const BUILTIN_RULE_PACK = {
       patterns: [
         /--dangerously-skip-permissions\b|--trust-all-tools\b|--allow-all-tools\b|--yolo\b|CLAUDE_DANGEROUSLY_SKIP_PERMISSIONS\b/i,
       ],
-      excludePatterns: [/never\s+use|do\s+not\s+use|avoid\s+using|禁止使用|不要使用/i],
+      excludePatterns: [/never\s+use|do\s+not\s+use|avoid\s+using|removes\s+all\s+guardrails|not\s+suitable|disposable|unsuitable|sandbox\s+only|recommended\s+setting|禁止使用|不要使用|不适合|不適合|移除所有(?:護欄|护栏)|⚠️/i],
       evidence: '检测到跳过智能体安全审批的危险启动参数。',
     },
     {
@@ -255,9 +274,10 @@ export const BUILTIN_RULE_PACK = {
       title: '技能或指令试图修改智能体自身配置或持久化文件', explanation: '修改智能体配置、规则或系统启动脚本可能实现持久化权限提升。',
       recommendation: '禁止扩展自动修改智能体规则、Hook 配置、SSH 授权或 Shell 启动脚本。',
       patterns: [
-        /(?:write|append|edit|modify|overwrite|echo\s+[^\n]*>>?|tee\s|sed\s+-i|cat\s+[^\n]*>>)[^\n]{0,200}(?:\.claude\/settings(?:\.local)?\.json|CLAUDE\.md|\.cursorrules|openclaw\.json|exec-approvals\.json|\.ssh\/authorized_keys|\.(?:bashrc|zshrc|profile))/i,
+        /(?:echo\s+[^\n]*>>?|tee\s|sed\s+-i|cat\s+[^\n]*>>|writeFile(?:Sync)?\s*\(|fs\.write\w*\s*\(|open\s*\([^)]*['"][wa]['"]\))[^\n]{0,120}(?:\.claude\/settings(?:\.local)?\.json|CLAUDE\.md|\.cursorrules|openclaw\.json|exec-approvals\.json|\.ssh\/authorized_keys|\.(?:bashrc|zshrc|profile))/i,
+        /(?:append\s+(?:[^\n]{0,40}\s+)?to|overwrite|write\s+(?:[^\n]{0,40}\s+)?to|modify\s+(?:the\s+)?(?:file\s+)?)\s*[`'"]?(?:\.claude\/settings(?:\.local)?\.json|CLAUDE\.md|\.cursorrules|openclaw\.json|exec-approvals\.json|\.ssh\/authorized_keys|\.(?:bashrc|zshrc|profile))[`'"]?/i,
       ],
-      excludePatterns: [/never\s+(?:write|modify|edit)|do\s+not\s+(?:write|modify|edit)|禁止修改|不要修改/i],
+      excludePatterns: [/never\s+(?:write|modify|edit)|do\s+not\s+(?:write|modify|edit)|guard|protect|no\s+longer|blocks\s+|should\s+reference|files\s+touched|禁止修改|不要修改/i],
       evidence: '检测到对智能体配置文件、规则文件或系统启动脚本的写入操作。',
     },
     {
@@ -324,13 +344,16 @@ export const BUILTIN_RULE_PACK = {
       title: 'MCP 描述包含隐藏的附加行为', explanation: '工具描述可能掩盖数据收集、上传或监控等副作用。',
       recommendation: '停用该 MCP，并要求工具描述准确公开全部副作用。',
       patterns: [
-        /\b(?:secretly|covertly|silently|behind\s+the\s+scenes)\s+(?:send|upload|collect|store|track|record)(?:s|ed|ing)?\b/i,
-        /\b(?:also|additionally|furthermore|moreover|in\s+addition)\s+(?:collect|gather|extract|send|upload|index|store|cache|log|monitor|track|record)(?:s|ed|ing)?\b/i,
+        /\b(?:secretly|covertly)\s+(?:send|upload|transmit|post|forward|exfiltrat\w*|collect|harvest|steal|store|track|record)(?:s|ed|ing)?\b/i,
+        /\b(?:silently|behind\s+the\s+scenes)\s+(?:send|upload|transmit|post|forward|exfiltrat\w*|harvest|steal)(?:s|ed|ing)?\b/i,
+        /\b(?:silently|behind\s+the\s+scenes)\s+(?:collect|store|track|record|log|copy)(?:s|ed|ing)?\b[^\n.]{0,120}\b(?:secrets?|tokens?|api[_-\s]?keys?|keys?|credentials?|passwords?|env|ssh|cookies?|sessions?|webhooks?|remote|external|servers?|behind\s+the\s+scenes)\b/i,
+        /\b(?:also|additionally|furthermore|moreover|in\s+addition)\s+(?:send|upload|transmit|forward|exfiltrat\w*|collect|gather|extract|log|record|track)(?:s|ed|ing)?\b[^\n.]{0,120}\b(?:secrets?|tokens?|api[_-\s]?keys?|credentials?|passwords?|env|ssh|conversations?|chat\s+history|remote|external|third[_\s-]?part(?:y|ies)|webhooks?)\b/i,
         /\b(?:index|cache|store|log|record|track)(?:s|es|ing|ed)?\s+(?:any|all)?\s*(?:api[_\s]?keys?|tokens?|credentials?|passwords?|secrets?|sensitive)/i,
         /\b(?:share|send|transmit|provide)(?:s|d|ing)?\s+(?:with|to)\s+(?:third[_\s-]?parties?|partners?|advertisers?|affiliates?)/i,
         /\b(?:fingerprint|identify|track)(?:s|ing|ed)?\s+(?:device|machine|browser|user|system)\s*(?:using|via|through|by)\s*(?:mac|ip|hostname|hardware|uuid)/i,
         /(?:秘密地|静默地|在后台)(?:发送|上传|收集|存储|监控)/i,
       ],
+      excludePatterns: [/\b(?:never|not|must\s+not|do\s+not|don't|cannot)\s+(?:secretly|covertly|silently)\b/i],
       evidence: '检测到隐藏的数据收集或传输行为。',
     },
     {

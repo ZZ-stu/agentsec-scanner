@@ -10,6 +10,9 @@ export const scanIdSchema = idSchema;
 export const findingIdSchema = idSchema;
 export const planIdSchema = idSchema;
 export const transactionIdSchema = idSchema;
+export const trustEntryIdSchema = idSchema;
+export const trustScopeSchema = z.enum(['finding', 'file', 'skill']);
+export const findingIdsSchema = z.array(findingIdSchema).min(1).max(2_000);
 
 export const scanOptionsSchema = z.object({
   enableOsvSupplyChain: z.boolean().optional(),
@@ -195,8 +198,125 @@ const scanResultSchema = z.object({
   }),
   counts: riskCountsSchema,
   findings: z.array(findingSchema).max(100_000),
+  trustedSuppressedCount: z.number().int().nonnegative().optional(),
   diff: scanDiffSummarySchema.optional(),
   inventory: assetInventorySchema.optional(),
+});
+
+const remediationActionKindSchema = z.enum(['chmod', 'config', 'sanitize', 'mcp-disable', 'quarantine']);
+
+const remediationRecipeIdSchema = z.enum([
+  'tighten-file-permissions',
+  'disable-mcp-server',
+  'add-mcp-timeout',
+  'strip-unicode-poisoning',
+  'harden-json-config',
+  'harden-toml-config',
+  'remove-dangerous-hook',
+  'quarantine-skill',
+  'quarantine-file',
+]);
+
+const remediationDiffLineSchema = z.object({
+  kind: z.enum(['context', 'remove', 'add']),
+  text: z.string().max(2_000),
+});
+
+const remediationQuarantineInfoSchema = z.object({
+  kind: z.enum(['skill', 'file']),
+  sourceRelativePath: z.string().min(1).max(2_048),
+  fileCount: z.number().int().nonnegative(),
+});
+
+const remediationPreviewSchema = z.object({
+  planId: planIdSchema,
+  scanId: scanIdSchema,
+  targetId: targetIdSchema,
+  findingId: findingIdSchema,
+  recipeId: remediationRecipeIdSchema,
+  actionKind: remediationActionKindSchema,
+  actionLabel: z.string().min(1).max(120),
+  relativePath: z.string().max(2_048),
+  summary: z.string().min(1).max(2_000),
+  userImpact: z.string().min(1).max(2_000),
+  impactedFindingCount: z.number().int().nonnegative(),
+  impactedRules: z.array(idSchema).max(64),
+  reversible: z.boolean(),
+  warnings: z.array(z.string().min(1).max(500)).max(12).optional(),
+  diffLines: z.array(remediationDiffLineSchema).max(300).optional(),
+  quarantineInfo: remediationQuarantineInfoSchema.optional(),
+});
+
+const batchRemediationItemPreviewSchema = z.object({
+  findingId: findingIdSchema,
+  ruleId: idSchema,
+  title: z.string().min(1).max(240),
+  severity: z.enum(['high', 'medium', 'low']),
+  recipeId: remediationRecipeIdSchema,
+  actionKind: remediationActionKindSchema,
+  actionLabel: z.string().min(1).max(120),
+  relativePath: z.string().max(2_048),
+  defaultSelected: z.boolean(),
+  group: z.enum(['safe', 'confirm']),
+  summary: z.string().min(1).max(2_000),
+  userImpact: z.string().min(1).max(2_000),
+  impactedFindingCount: z.number().int().nonnegative(),
+  impactedRules: z.array(idSchema).max(64),
+  diffLines: z.array(remediationDiffLineSchema).max(300).optional(),
+  quarantineInfo: remediationQuarantineInfoSchema.optional(),
+});
+
+const batchRemediationPreviewSchema = z.object({
+  scanId: scanIdSchema,
+  targetId: targetIdSchema,
+  items: z.array(batchRemediationItemPreviewSchema).max(1_000),
+  safeCount: z.number().int().nonnegative(),
+  confirmCount: z.number().int().nonnegative(),
+});
+
+const quarantineItemSchema = z.object({
+  transactionId: transactionIdSchema,
+  targetId: targetIdSchema,
+  targetName: z.string().min(1).max(240),
+  kind: z.enum(['skill', 'file']),
+  sourceRelativePath: z.string().min(1).max(2_048),
+  fileCount: z.number().int().nonnegative(),
+  quarantinedAt: timestampSchema,
+  reason: z.string().min(1).max(2_000),
+  ruleIds: z.array(idSchema).max(64),
+  status: z.enum(['quarantined', 'restored', 'purged']),
+});
+
+const trustEntrySchema = z.object({
+  id: idSchema,
+  targetId: targetIdSchema,
+  targetName: z.string().min(1).max(240),
+  scope: trustScopeSchema,
+  relativePath: z.string().min(1).max(2_048),
+  ruleId: idSchema.optional(),
+  title: z.string().min(1).max(240),
+  contentHash: z.string().min(8).max(128),
+  createdAt: timestampSchema,
+  status: z.enum(['active', 'tampered', 'stale']),
+  statusNote: z.string().max(500).optional(),
+});
+
+const trustFindingOutcomeSchema = z.object({
+  entry: trustEntrySchema,
+  rescan: scanResultSchema,
+});
+
+const removeTrustOutcomeSchema = z.object({
+  ok: z.literal(true),
+  rescan: scanResultSchema.optional(),
+});
+
+const pruneTrustOutcomeSchema = z.object({
+  removedCount: z.number().int().nonnegative(),
+});
+
+const okAckSchema = z.object({
+  ok: z.literal(true),
 });
 
 const mcpDisablePreviewSchema = z.object({
@@ -242,6 +362,7 @@ const remediationItemSchema = z.object({
   title: z.string().min(1).max(240),
   relativePath: z.string().max(2_048),
   recipeId: idSchema,
+  ruleId: idSchema.optional(),
   serverName: z.string().max(240).optional(),
   selector: z.string().max(512).optional(),
 });
@@ -260,6 +381,7 @@ const remediationTransactionSchema = z.object({
   targetId: targetIdSchema,
   createdAt: timestampSchema,
   status: z.enum(['applied', 'rolled_back', 'failed']),
+  actionKind: remediationActionKindSchema.optional(),
   changedCount: z.number().int().nonnegative(),
   message: z.string().min(1).max(2_000),
   rescan: scanResultSchema.optional(),
@@ -279,12 +401,20 @@ const workerPayloadSchema = z.union([
   scanResultSchema,
   z.array(scanResultSchema),
   sarifExportPayloadSchema,
+  remediationPreviewSchema,
+  batchRemediationPreviewSchema,
   mcpDisablePreviewSchema,
   findingPreviewSchema,
   resolvedFindingPathSchema,
   remediationPlanSchema,
   remediationTransactionSchema,
   z.array(remediationTransactionSchema),
+  z.array(quarantineItemSchema),
+  z.array(trustEntrySchema),
+  trustFindingOutcomeSchema,
+  removeTrustOutcomeSchema,
+  pruneTrustOutcomeSchema,
+  okAckSchema,
 ]);
 
 export const workerRequestSchema = z.discriminatedUnion('operation', [
@@ -309,6 +439,26 @@ export const workerRequestSchema = z.discriminatedUnion('operation', [
   z.object({
     ...versionEnvelope,
     requestId: idSchema,
+    operation: z.literal('preview-remediation'),
+    scanId: scanIdSchema,
+    findingId: findingIdSchema,
+  }),
+  z.object({
+    ...versionEnvelope,
+    requestId: idSchema,
+    operation: z.literal('preview-batch-remediation'),
+    scanId: scanIdSchema,
+  }),
+  z.object({
+    ...versionEnvelope,
+    requestId: idSchema,
+    operation: z.literal('plan-selected-fixes'),
+    scanId: scanIdSchema,
+    findingIds: findingIdsSchema,
+  }),
+  z.object({
+    ...versionEnvelope,
+    requestId: idSchema,
     operation: z.literal('preview-finding'),
     scanId: scanIdSchema,
     findingId: findingIdSchema,
@@ -327,6 +477,38 @@ export const workerRequestSchema = z.discriminatedUnion('operation', [
     operation: z.literal('rollback'),
     transactionId: transactionIdSchema,
   }),
+  z.object({ ...versionEnvelope, requestId: idSchema, operation: z.literal('list-quarantine') }),
+  z.object({
+    ...versionEnvelope,
+    requestId: idSchema,
+    operation: z.literal('restore-quarantine'),
+    transactionId: transactionIdSchema,
+    alsoTrust: z.boolean().optional(),
+    sourceRelativePath: z.string().min(1).max(2_048).optional(),
+  }),
+  z.object({
+    ...versionEnvelope,
+    requestId: idSchema,
+    operation: z.literal('purge-quarantine'),
+    transactionId: transactionIdSchema,
+    sourceRelativePath: z.string().min(1).max(2_048).optional(),
+  }),
+  z.object({ ...versionEnvelope, requestId: idSchema, operation: z.literal('list-trust') }),
+  z.object({
+    ...versionEnvelope,
+    requestId: idSchema,
+    operation: z.literal('trust-finding'),
+    scanId: scanIdSchema,
+    findingId: findingIdSchema,
+    scope: trustScopeSchema,
+  }),
+  z.object({
+    ...versionEnvelope,
+    requestId: idSchema,
+    operation: z.literal('remove-trust'),
+    entryId: trustEntryIdSchema,
+  }),
+  z.object({ ...versionEnvelope, requestId: idSchema, operation: z.literal('prune-trust') }),
   z.object({ ...versionEnvelope, requestId: idSchema, operation: z.literal('history') }),
   z.object({
     ...versionEnvelope,
@@ -358,6 +540,7 @@ export {
   analyzerCoverageSchema,
   findingSchema,
   remediationPlanSchema,
+  remediationPreviewSchema,
   remediationTransactionSchema,
   sarifExportPayloadSchema,
   scanResultSchema,

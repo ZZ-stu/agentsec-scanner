@@ -1,7 +1,7 @@
 import { access, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import type { ScanResult } from '../shared/contracts';
+import type { ScanOptions, ScanResult } from '../shared/contracts';
 import type { InternalTarget } from './discovery';
 
 const STATE_FILE_NAME = 'worker-state.json';
@@ -12,6 +12,7 @@ interface PersistedWorkerState {
   manualRootPaths: string[];
   targets: InternalTarget[];
   scans: ScanResult[];
+  scanOptionsByTarget?: Record<string, ScanOptions>;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -42,6 +43,7 @@ export class WorkerStateStore {
   private readonly targets = new Map<string, InternalTarget>();
   private readonly scans = new Map<string, ScanResult>();
   private readonly manualRootPaths = new Set<string>();
+  private readonly scanOptionsByTarget = new Map<string, ScanOptions>();
   private writeQueue: Promise<void> = Promise.resolve();
 
   public constructor(private readonly dataDirectory: string) {
@@ -74,6 +76,14 @@ export class WorkerStateStore {
         for (const item of parsed.scans.slice(-MAX_PERSISTED_SCANS)) {
           if (isValidScanResult(item)) {
             this.scans.set(item.id, item);
+          }
+        }
+      }
+
+      if (isRecord(parsed.scanOptionsByTarget)) {
+        for (const [targetId, rawOpts] of Object.entries(parsed.scanOptionsByTarget)) {
+          if (isRecord(rawOpts)) {
+            this.scanOptionsByTarget.set(targetId, rawOpts as ScanOptions);
           }
         }
       }
@@ -144,7 +154,14 @@ export class WorkerStateStore {
     return [...this.targets.values()];
   }
 
-  public async saveScan(result: ScanResult): Promise<void> {
+  public getScanOptions(targetId: string): ScanOptions | undefined {
+    return this.scanOptionsByTarget.get(targetId);
+  }
+
+  public async saveScan(result: ScanResult, options?: ScanOptions): Promise<void> {
+    if (options !== undefined) {
+      this.scanOptionsByTarget.set(result.target.id, options);
+    }
     // Re-insert so Map iteration order reflects recency.
     this.scans.delete(result.id);
     this.scans.set(result.id, result);
@@ -162,6 +179,9 @@ export class WorkerStateStore {
       manualRootPaths: [...this.manualRootPaths],
       targets: [...this.targets.values()],
       scans: [...this.scans.values()],
+      ...(this.scanOptionsByTarget.size > 0
+        ? { scanOptionsByTarget: Object.fromEntries(this.scanOptionsByTarget.entries()) }
+        : {}),
     };
     const payload = JSON.stringify(snapshot, null, 2);
 

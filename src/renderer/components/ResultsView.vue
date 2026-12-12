@@ -6,44 +6,82 @@ import {
   ChevronDown,
   ChevronRight,
   CircleAlert,
+  CornerUpLeft,
   Cpu,
   Download,
   Eye,
   EyeOff,
   FileCode2,
+  Fingerprint,
   FolderOpen,
   FolderTree,
+  Info,
   Layers,
   ListFilter,
   RotateCcw,
-  Settings2,
   ShieldAlert,
+  ShieldCheck,
   Wrench,
+  X,
 } from '@lucide/vue';
-import { computed, ref, watch } from 'vue';
-import type { AnalyzerStatus, Finding, FindingPreview, LlmSemanticReview, ScanCategory, ScanResult } from '../../shared/contracts';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import type { AnalyzerStatus, Finding, FindingPreview, LlmSemanticReview, ScanCategory, ScanResult, TrustScope } from '../../shared/contracts';
+import type { FixClosureFeedback, HistoryTab } from '../composables/use-scanner';
+import {
+  computeSecurityScore,
+  getSubstantiveIncompleteAnalyzers,
+  getSubstantiveSkippedFileCount,
+  hasSubstantiveCoverageGap,
+  isFindingSuppressed,
+  isPlatformNotApplicableDegradation,
+  isStandaloneCapabilityNotice,
+} from '../utils/score';
 
 const props = defineProps<{
   result: ScanResult;
   suppressedIds: readonly string[];
+  isHistoricalSnapshot?: boolean;
   busy: boolean;
   query: string;
+  lastFixFeedback: FixClosureFeedback | null;
   loadPreview: (findingId: string) => Promise<FindingPreview | null>;
 }>();
 
 const emit = defineEmits<{
   fix: [];
-  rescan: [];
-  configure: [];
+  'open-batch-wizard': [];
+  'undo-last-fix': [];
+  'dismiss-feedback': [];
+  'return-latest': [];
+  'open-security-center': [tab: HistoryTab];
   'export-sarif': [];
   'toggle-suppress': [findingId: string];
+  'trust-finding': [findingId: string, scope: TrustScope];
   'disable-mcp': [findingId: string];
+  'remediate-finding': [findingId: string];
   'reveal-finding': [findingId: string];
 }>();
 
 const severityLabel: Record<Finding['severity'], string> = { high: '高风险', medium: '中风险', low: '低风险' };
 const categoryLabel: Record<ScanCategory, string> = { configuration: '配置', skill: '技能', mcp: 'MCP', memory: '记忆', secret: '密钥' };
-const fixabilityLabel: Record<Finding['fixability'], string> = { safe: '可安全修复', manual: '需要确认', none: '查看建议' };
+const recipeActionLabels: Record<string, string> = {
+  'tighten-file-permissions': '收紧权限',
+  'strip-unicode-poisoning': '清除隐写字符',
+  'add-mcp-timeout': '补全超时保护',
+  'harden-json-config': '加固配置',
+  'harden-toml-config': '加固配置',
+  'remove-dangerous-hook': '移除危险 Hook',
+  'disable-mcp-server': '停用此 MCP',
+  'quarantine-skill': '隔离此技能',
+  'quarantine-file': '隔离此文件',
+};
+const recipeButtonLabel = (recipeId: string | undefined): string =>
+  (recipeId ? recipeActionLabels[recipeId] : undefined) ?? '预览修复';
+const findingFixabilityLabel = (finding: Finding): string => {
+  if (finding.fixability === 'safe') return '可安全修复';
+  if (finding.recipeId) return '支持预览修复';
+  return finding.fixability === 'manual' ? '需手工核查' : '查看建议';
+};
 const analyzerStatusLabel: Record<AnalyzerStatus, string> = { completed: '已完成', degraded: '已降级', skipped: '按策略跳过' };
 const verdictLabel: Record<LlmSemanticReview['verdict'], string> = {
   confirmed: '本地模型判定：高置信真实风险',
@@ -63,6 +101,17 @@ const inventoryDiskExtensions = computed(() =>
 const excludedExtensionAreas = computed(() => props.result.inventory?.excludedExtensionAreas ?? []);
 const mcpReconciliation = computed(() => props.result.inventory?.mcpReconciliation ?? []);
 const inventoryTotal = computed(() => inventoryAgents.value.length + inventoryExtensions.value.length);
+const hasInventoryArtifacts = computed(
+  () => inventoryTotal.value > 0 || mcpReconciliation.value.length > 0 || excludedExtensionAreas.value.length > 0,
+);
+const hasDiffChanges = computed(() =>
+  Boolean(
+    props.result.diff
+      && (props.result.diff.counts.new > 0
+        || props.result.diff.counts.resolved > 0
+        || props.result.diff.counts.unverified > 0),
+  ),
+);
 const mcpReconcileLabel: Record<'matched' | 'declared-only' | 'undeclared-observed' | 'disabled-but-observed' | 'disabled' | 'approval-only', string> = {
   matched: '声明与运行态一致',
   'declared-only': '仅静态声明',
@@ -104,15 +153,42 @@ const newFingerprintSet = computed(() => new Set(props.result.diff?.newFingerpri
 const isNewFinding = (finding: Finding): boolean =>
   Boolean(finding.fingerprint && newFingerprintSet.value.has(finding.fingerprint));
 const groupMode = ref<'rule' | 'file' | 'flat'>('rule');
-const severityFilter = ref<'all' | Finding['severity'] | 'fixable' | 'suppressed'>('all');
+const severityFilter = ref<'all' | Finding['severity'] | 'fixable' | 'notices' | 'suppressed'>('all');
 const categoryFilter = ref<'all' | ScanCategory>('all');
 const selectedFindingId = ref<string>('');
 const collapsedGroups = ref<Record<string, boolean>>({});
 const activePreview = ref<FindingPreview | null>(null);
 const previewLoading = ref(false);
+const trustMenuOpen = ref(false);
+const trustMenuWrap = ref<HTMLElement | null>(null);
 
 watch(selectedFindingId, () => {
   activePreview.value = null;
+  trustMenuOpen.value = false;
+});
+
+const handleOutsidePointerDown = (event: PointerEvent): void => {
+  if (!trustMenuOpen.value) return;
+  const target = event.target as Node | null;
+  if (target && trustMenuWrap.value && !trustMenuWrap.value.contains(target)) {
+    trustMenuOpen.value = false;
+  }
+};
+
+const handleMenuEscape = (event: KeyboardEvent): void => {
+  if (event.key === 'Escape' && trustMenuOpen.value) {
+    trustMenuOpen.value = false;
+  }
+};
+
+onMounted(() => {
+  window.addEventListener('pointerdown', handleOutsidePointerDown);
+  window.addEventListener('keydown', handleMenuEscape);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener('pointerdown', handleOutsidePointerDown);
+  window.removeEventListener('keydown', handleMenuEscape);
 });
 
 const toggleCodePreview = async (findingId: string): Promise<void> => {
@@ -134,53 +210,53 @@ const OPTIONAL_ENHANCER_IDS = new Set([
   'session-context-audit',
   'installed-extension-code',
 ]);
-const SUBSTANTIVE_SKIP_REASONS = new Set(['too-large', 'unreadable', 'parse-error', 'file-limit']);
 
-const suppressedSet = computed(() => new Set(props.suppressedIds));
+const isSuppressed = (findingId: string): boolean =>
+  isFindingSuppressed(props.result.target.id, findingId, props.suppressedIds);
 const isEmptyScan = computed(() => props.result.filesScanned === 0);
-const completedAnalyzers = computed(() => props.result.coverage.analyzers.filter((item) => item.status === 'completed'));
-const coreAnalyzers = computed(() => props.result.coverage.analyzers.filter((item) => !OPTIONAL_ENHANCER_IDS.has(item.id)));
-const completedCoreAnalyzers = computed(() => coreAnalyzers.value.filter((item) => item.status === 'completed'));
-const incompleteCoreAnalyzers = computed(() =>
+const coreAnalyzers = computed(() =>
   props.result.coverage.analyzers.filter(
-    (item) => item.status === 'degraded' || (!OPTIONAL_ENHANCER_IDS.has(item.id) && item.status !== 'completed'),
+    (item) => !OPTIONAL_ENHANCER_IDS.has(item.id) && !isPlatformNotApplicableDegradation(item),
   ),
 );
+const completedCoreAnalyzers = computed(() => coreAnalyzers.value.filter((item) => item.status === 'completed'));
+const incompleteCoreAnalyzers = computed(() => getSubstantiveIncompleteAnalyzers(props.result));
 const optionalSkippedAnalyzers = computed(() =>
   props.result.coverage.analyzers.filter((item) => OPTIONAL_ENHANCER_IDS.has(item.id) && item.status === 'skipped'),
 );
-const substantiveSkippedCount = computed(() =>
-  props.result.coverage.skipSummary
-    .filter((entry) => SUBSTANTIVE_SKIP_REASONS.has(entry.reason))
-    .reduce((sum, entry) => sum + entry.count, 0),
-);
-const isPartialCoverage = computed(() => !isEmptyScan.value && props.result.coverage.status === 'partial');
+const substantiveSkippedCount = computed(() => getSubstantiveSkippedFileCount(props.result));
+const isPartialCoverage = computed(() => hasSubstantiveCoverageGap(props.result));
 
 const activeFindings = computed(() =>
-  props.result.findings.filter((f) => !suppressedSet.value.has(f.id)),
+  props.result.findings.filter((f) => !isSuppressed(f.id)),
+);
+const capabilityNotices = computed(() =>
+  activeFindings.value.filter((f) => isStandaloneCapabilityNotice(f, activeFindings.value)),
+);
+const riskFindings = computed(() =>
+  activeFindings.value.filter((f) => !isStandaloneCapabilityNotice(f, activeFindings.value)),
 );
 const suppressedFindingsCount = computed(() =>
   props.result.findings.length - activeFindings.value.length,
 );
 
 const activeCounts = computed(() => ({
-  high: activeFindings.value.filter((f) => f.severity === 'high').length,
-  medium: activeFindings.value.filter((f) => f.severity === 'medium').length,
-  low: activeFindings.value.filter((f) => f.severity === 'low').length,
-  total: activeFindings.value.length,
-  safelyFixable: activeFindings.value.filter((f) => f.fixability === 'safe').length,
+  high: riskFindings.value.filter((f) => f.severity === 'high').length,
+  medium: riskFindings.value.filter((f) => f.severity === 'medium').length,
+  low: riskFindings.value.filter((f) => f.severity === 'low').length,
+  total: riskFindings.value.length,
+  notices: capabilityNotices.value.length,
+  safelyFixable: riskFindings.value.filter((f) => f.fixability === 'safe').length,
+  actionable: riskFindings.value.filter((f) => Boolean(f.recipeId)).length,
 }));
 
-const securityScore = computed(() => {
-  if (isEmptyScan.value) return 0;
-  const riskPenalty = activeCounts.value.high * 12 + activeCounts.value.medium * 4 + activeCounts.value.low * 1;
-  const baseScore = Math.max(8, 100 - Math.min(92, riskPenalty));
-  if (!isPartialCoverage.value) return baseScore;
-  const coveragePenalty =
-    incompleteCoreAnalyzers.value.length * 3 + (substantiveSkippedCount.value > 0 ? 4 : 0);
-  const partialCap = Math.max(60, 85 - coveragePenalty);
-  return Math.min(baseScore, partialCap);
-});
+const isSkillScopedPath = (relativePath: string): boolean =>
+  /(?:^|\/)(?:skills?|skill-src|buddy-skill-store)\/(?:\.[^/]+\/[^/]+|[^/.][^/]*)(?:\/|$)/i.test(relativePath);
+
+const canFingerprintTrust = (finding: Finding): boolean =>
+  Boolean(finding.evidence.relativePath) && !finding.evidence.relativePath.startsWith('[');
+
+const securityScore = computed(() => computeSecurityScore(props.result, props.suppressedIds));
 
 const scoreTone = computed<'clean' | 'medium' | 'high' | 'empty'>(() => {
   if (isEmptyScan.value) return 'empty';
@@ -205,25 +281,38 @@ const durationLabel = computed(() =>
 
 const headerTitle = computed(() => {
   if (isEmptyScan.value) return '未检测到可扫描的有效资产文件';
-  if (activeCounts.value.total > 0) return `发现 ${activeCounts.value.total} 项待关注风险`;
-  if (suppressedFindingsCount.value > 0) return '所有风险项均已忽略或处理';
+  if (activeCounts.value.total > 0) {
+    return activeCounts.value.notices > 0
+      ? `发现 ${activeCounts.value.total} 项待关注风险（另有 ${activeCounts.value.notices} 项联网能力知情）`
+      : `发现 ${activeCounts.value.total} 项待关注风险`;
+  }
+  if (activeCounts.value.notices > 0) return `核心风险已清零（另有 ${activeCounts.value.notices} 项常规联网能力知情）`;
+  if (suppressedFindingsCount.value > 0 || (props.result.trustedSuppressedCount ?? 0) > 0) return '所有风险项均已处理或按指纹信任';
   return isPartialCoverage.value ? '已覆盖范围内未发现安全问题（部分覆盖）' : '本次完整扫描未发现安全问题';
 });
 
 const categoryCounts = computed(() => {
   const counts: Record<ScanCategory, number> = { configuration: 0, skill: 0, mcp: 0, memory: 0, secret: 0 };
-  for (const f of activeFindings.value) counts[f.category] += 1;
+  for (const f of riskFindings.value) counts[f.category] += 1;
   return counts;
 });
+
+const visibleCategories = computed(() =>
+  (Object.entries(categoryLabel) as Array<[ScanCategory, string]>).filter(
+    ([key]) => categoryCounts.value[key] > 0 || categoryFilter.value === key,
+  ),
+);
 
 const filteredFindings = computed(() => {
   const query = props.query.trim().toLocaleLowerCase('zh-CN');
   const pool = severityFilter.value === 'suppressed'
-    ? props.result.findings.filter((f) => suppressedSet.value.has(f.id))
-    : activeFindings.value;
+    ? props.result.findings.filter((f) => isSuppressed(f.id))
+    : severityFilter.value === 'notices'
+      ? capabilityNotices.value
+      : riskFindings.value;
 
   return pool.filter((finding) => {
-    if (severityFilter.value === 'fixable' && finding.fixability !== 'safe') return false;
+    if (severityFilter.value === 'fixable' && !finding.recipeId) return false;
     if (['high', 'medium', 'low'].includes(severityFilter.value) && finding.severity !== severityFilter.value) return false;
     if (categoryFilter.value !== 'all' && finding.category !== categoryFilter.value) return false;
     if (!query) return true;
@@ -302,13 +391,22 @@ const owaspBreakdown = computed(() => {
   }
   const list = [...counts.values()].sort((a, b) => b.total - a.total);
   const max = Math.max(1, ...list.map((i) => i.total));
-  return list.map((item) => ({
-    ...item,
-    highPct: (item.high / max) * 100,
-    mediumPct: (item.medium / max) * 100,
-    lowPct: (item.low / max) * 100,
-  }));
-});
+    return list.map((item) => ({
+      ...item,
+      highPct: (item.high / max) * 100,
+      mediumPct: (item.medium / max) * 100,
+      lowPct: (item.low / max) * 100,
+    }));
+  });
+
+watch(
+  [hasDiffChanges, hasInventoryArtifacts, () => owaspBreakdown.value.length],
+  ([diffOk, invOk, owaspLen]) => {
+    if (activeTab.value === 'diff' && !diffOk) activeTab.value = 'findings';
+    if (activeTab.value === 'inventory' && !invOk) activeTab.value = 'findings';
+    if (activeTab.value === 'owasp' && owaspLen === 0) activeTab.value = 'findings';
+  },
+);
 </script>
 
 <template>
@@ -336,25 +434,79 @@ const owaspBreakdown = computed(() => {
             <span v-if="isPartialCoverage" class="mono-pill">部分覆盖 · 评分上限封顶</span>
           </div>
           <p class="hero-subtitle">
-            已检查 {{ result.filesScanned }} / {{ result.coverage.filesDiscovered }} 个文件 · 耗时 {{ durationLabel }} · 核心引擎 {{ completedCoreAnalyzers.length }}/{{ coreAnalyzers.length }}<template v-if="optionalSkippedAnalyzers.length > 0">（另有 {{ optionalSkippedAnalyzers.length }} 项可选增强按策略关闭）</template>
+            已检查 {{ result.filesScanned }} / {{ result.coverage.filesDiscovered }} 个文件 · 耗时 {{ durationLabel }} · 核心引擎 {{ completedCoreAnalyzers.length }}/{{ coreAnalyzers.length }}<template v-if="optionalSkippedAnalyzers.length > 0">（另有 {{ optionalSkippedAnalyzers.length }} 项可选增强按策略关闭）</template><template v-if="(result.trustedSuppressedCount ?? 0) > 0"> · <button type="button" class="inline-link-btn" @click="emit('open-security-center', 'trust')">已按指纹信任放行 {{ result.trustedSuppressedCount }} 项</button></template>
           </p>
         </div>
       </div>
       <div class="page-actions">
-        <button v-if="activeCounts.safelyFixable" class="primary-action glow-btn" type="button" :disabled="busy" @click="emit('fix')">
-          <Wrench :size="15" />修复 {{ activeCounts.safelyFixable }} 项
+        <button
+          v-if="isHistoricalSnapshot"
+          class="primary-action"
+          type="button"
+          :disabled="busy"
+          @click="emit('return-latest')"
+        >
+          <RotateCcw :size="15" />返回最新报告
+        </button>
+        <button
+          v-else-if="activeCounts.actionable > 0"
+          class="primary-action glow-btn"
+          type="button"
+          title="打开一键修复勾选向导：无感修复默认勾选，策略变更与隔离由您按需决定"
+          :disabled="busy"
+          @click="emit('open-batch-wizard')"
+        >
+          <Wrench :size="15" />一键修复向导 ({{ activeCounts.actionable }})
         </button>
         <button class="secondary-action" type="button" :disabled="busy" @click="emit('export-sarif')">
-          <Download :size="15" />导出 SARIF
-        </button>
-        <button class="secondary-action" type="button" :disabled="busy" @click="emit('configure')">
-          <Settings2 :size="15" />选项
-        </button>
-        <button class="secondary-action" type="button" :disabled="busy" @click="emit('rescan')">
-          <RotateCcw :size="15" />重扫
+          <Download :size="15" />导出报告
         </button>
       </div>
     </header>
+
+    <div v-if="isHistoricalSnapshot" class="coverage-notice">
+      <Info :size="17" />
+      <div>
+        <b>当前正在浏览历史扫描快照（只读模式）</b>
+        <span>为防止基于过期报告误改当前配置，历史快照已隐藏直接修改与信任按钮；如需执行修复请先返回最新报告或重新扫描。</span>
+      </div>
+      <button type="button" class="link-btn" @click="emit('return-latest')">返回最新报告</button>
+    </div>
+
+    <div v-if="lastFixFeedback && lastFixFeedback.targetId === result.target.id && !isHistoricalSnapshot" class="closure-banner" role="status">
+      <ShieldCheck :size="19" />
+      <div class="closure-banner-body">
+        <b>
+          修复完成并已自动复扫
+          <span class="score-jump-pill">
+            安全评分 {{ lastFixFeedback.beforeScore }} → {{ lastFixFeedback.afterScore }}
+            <template v-if="lastFixFeedback.afterScore > lastFixFeedback.beforeScore"> (+{{ lastFixFeedback.afterScore - lastFixFeedback.beforeScore }})</template>
+          </span>
+        </b>
+        <span>{{ lastFixFeedback.message }}<template v-if="lastFixFeedback.resolvedCount > 0"> 本次已确认消除 {{ lastFixFeedback.resolvedCount }} 项风险。</template></span>
+      </div>
+      <div class="closure-banner-actions">
+        <button
+          v-if="lastFixFeedback.canUndo"
+          type="button"
+          class="secondary-action compact-action"
+          :disabled="busy"
+          @click="emit('undo-last-fix')"
+        >
+          <CornerUpLeft :size="14" />一键撤回
+        </button>
+        <button
+          type="button"
+          class="link-btn"
+          @click="emit('open-security-center', 'quarantine')"
+        >
+          查看隔离/信任区
+        </button>
+        <button type="button" class="icon-ghost-btn" aria-label="关闭提示" @click="emit('dismiss-feedback')">
+          <X :size="14" />
+        </button>
+      </div>
+    </div>
 
     <div v-if="isEmptyScan" class="coverage-notice empty-scan-alert">
       <AlertTriangle :size="17" />
@@ -364,7 +516,7 @@ const owaspBreakdown = computed(() => {
       </div>
     </div>
 
-    <div v-else-if="result.coverage.status === 'partial'" class="coverage-notice">
+    <div v-else-if="isPartialCoverage" class="coverage-notice">
       <CircleAlert :size="17" />
       <div>
         <b>
@@ -377,7 +529,7 @@ const owaspBreakdown = computed(() => {
       </button>
     </div>
 
-    <div class="risk-strip five-col">
+    <div class="risk-strip four-col">
       <button type="button" class="risk-metric-btn" :class="{ active: severityFilter === 'high' && activeTab === 'findings' }" @click="activeTab = 'findings'; severityFilter = severityFilter === 'high' ? 'all' : 'high'">
         <span class="risk-dot high" /><span>高风险</span><b>{{ activeCounts.high }}</b>
       </button>
@@ -387,39 +539,28 @@ const owaspBreakdown = computed(() => {
       <button type="button" class="risk-metric-btn" :class="{ active: severityFilter === 'low' && activeTab === 'findings' }" @click="activeTab = 'findings'; severityFilter = severityFilter === 'low' ? 'all' : 'low'">
         <span class="risk-dot low" /><span>低风险</span><b>{{ activeCounts.low }}</b>
       </button>
-      <button type="button" class="risk-metric-btn" :class="{ active: severityFilter === 'suppressed' && activeTab === 'findings' }" @click="activeTab = 'findings'; severityFilter = severityFilter === 'suppressed' ? 'all' : 'suppressed'">
-        <EyeOff :size="15" /><span>已忽略</span><b>{{ suppressedFindingsCount }}</b>
-      </button>
-      <button type="button" class="risk-metric-btn engine-btn" :class="{ active: activeTab === 'engines' }" @click="activeTab = activeTab === 'engines' ? 'findings' : 'engines'">
-        <Cpu :size="15" /><span>完成引擎</span><b>{{ completedAnalyzers.length }}<small>/{{ result.coverage.analyzers.length }}</small></b>
-      </button>
-    </div>
-
-    <div v-if="result.diff" class="coverage-notice diff-summary-bar">
-      <CheckCircle2 :size="17" />
-      <div>
-        <b>较上次扫描变化</b>
-        <span>
-          新增 {{ result.diff.counts.new }} · 仍在 {{ result.diff.counts.persisting }} · 已解决 {{ result.diff.counts.resolved }}<template v-if="result.diff.counts.unverified > 0"> · 本次未覆盖 {{ result.diff.counts.unverified }}（不计入已修复）</template>
-        </span>
-      </div>
-      <button type="button" class="link-btn" @click="activeTab = activeTab === 'diff' ? 'findings' : 'diff'">
-        {{ activeTab === 'diff' ? '返回研判台' : '查看变化明细' }}
+      <button
+        type="button"
+        class="risk-metric-btn"
+        :class="{ active: severityFilter === 'suppressed' && activeTab === 'findings' }"
+        @click="suppressedFindingsCount === 0 && (result.trustedSuppressedCount ?? 0) > 0 ? emit('open-security-center', 'trust') : (activeTab = 'findings', severityFilter = severityFilter === 'suppressed' ? 'all' : 'suppressed')"
+      >
+        <EyeOff :size="15" /><span>已信任/忽略</span><b>{{ suppressedFindingsCount + (result.trustedSuppressedCount ?? 0) }}</b>
       </button>
     </div>
 
     <div class="result-tabs-bar">
       <div class="result-tabs" role="tablist">
         <button type="button" class="result-tab" :class="{ active: activeTab === 'findings' }" @click="activeTab = 'findings'">
-          <ShieldAlert :size="14" />分栏研判台 <span>{{ activeCounts.total }}</span>
+          <ShieldAlert :size="14" />风险处置台 <span>{{ activeCounts.total }}</span>
         </button>
-        <button v-if="result.diff" type="button" class="result-tab" :class="{ active: activeTab === 'diff' }" @click="activeTab = 'diff'">
+        <button v-if="hasDiffChanges && result.diff" type="button" class="result-tab" :class="{ active: activeTab === 'diff' }" @click="activeTab = 'diff'">
           <CheckCircle2 :size="14" />变化对比 <span>+{{ result.diff.counts.new }} / -{{ result.diff.counts.resolved }}</span>
         </button>
-        <button type="button" class="result-tab" :class="{ active: activeTab === 'inventory' }" @click="activeTab = 'inventory'">
+        <button v-if="hasInventoryArtifacts" type="button" class="result-tab" :class="{ active: activeTab === 'inventory' }" @click="activeTab = 'inventory'">
           <Layers :size="14" />资产与权限台账 <span>{{ inventoryTotal }}</span>
         </button>
-        <button type="button" class="result-tab" :class="{ active: activeTab === 'owasp' }" @click="activeTab = 'owasp'">
+        <button v-if="owaspBreakdown.length > 0" type="button" class="result-tab" :class="{ active: activeTab === 'owasp' }" @click="activeTab = 'owasp'">
           <BarChart3 :size="14" />OWASP Top 10 分布 <span>{{ owaspBreakdown.length }}</span>
         </button>
         <button type="button" class="result-tab" :class="{ active: activeTab === 'engines' }" @click="activeTab = 'engines'">
@@ -434,9 +575,27 @@ const owaspBreakdown = computed(() => {
           <button type="button" :class="{ active: groupMode === 'flat' }" @click="groupMode = 'flat'"><ListFilter :size="12" />平铺</button>
         </div>
         <div class="chip-bar compact">
-          <button type="button" class="filter-chip" :class="{ active: categoryFilter === 'all' }" @click="categoryFilter = 'all'">全部</button>
+          <button type="button" class="filter-chip" :class="{ active: categoryFilter === 'all' && severityFilter !== 'fixable' && severityFilter !== 'notices' }" @click="categoryFilter = 'all'; if (severityFilter === 'fixable' || severityFilter === 'notices') severityFilter = 'all'">全部</button>
           <button
-            v-for="(label, key) in categoryLabel"
+            v-if="activeCounts.actionable > 0"
+            type="button"
+            class="filter-chip"
+            :class="{ active: severityFilter === 'fixable' }"
+            @click="severityFilter = severityFilter === 'fixable' ? 'all' : 'fixable'"
+          >
+            可修复 ({{ activeCounts.actionable }})
+          </button>
+          <button
+            v-if="activeCounts.notices > 0"
+            type="button"
+            class="filter-chip notice-chip"
+            :class="{ active: severityFilter === 'notices' }"
+            @click="severityFilter = severityFilter === 'notices' ? 'all' : 'notices'"
+          >
+            <Info :size="12" />能力知情 ({{ activeCounts.notices }})
+          </button>
+          <button
+            v-for="[key, label] in visibleCategories"
             :key="key"
             type="button"
             class="filter-chip"
@@ -453,7 +612,15 @@ const owaspBreakdown = computed(() => {
     <div v-if="activeTab === 'findings'" class="triage-split-layout">
       <div class="triage-master-pane">
         <div class="triage-pane-head">
-          <span>{{ severityFilter === 'suppressed' ? '已忽略列表' : '待研判风险项' }}（{{ filteredFindings.length }}）</span>
+          <span>
+            {{
+              severityFilter === 'suppressed'
+                ? '临时忽略列表'
+                : severityFilter === 'notices'
+                  ? '常规联网能力知情提示'
+                  : '待研判风险项'
+            }}（{{ filteredFindings.length }}）
+          </span>
           <button
             v-if="severityFilter !== 'all' || categoryFilter !== 'all'"
             type="button"
@@ -530,29 +697,81 @@ const owaspBreakdown = computed(() => {
                 <span class="severity-label" :class="selectedFinding.severity">{{ severityLabel[selectedFinding.severity] }}</span>
                 <span v-if="isNewFinding(selectedFinding)" class="kind-tag diff-new-tag">本次新增</span>
                 <span class="kind-tag">{{ categoryLabel[selectedFinding.category] }}</span>
-                <span class="kind-tag">{{ fixabilityLabel[selectedFinding.fixability] }}</span>
+                <span class="kind-tag" :class="{ 'remediation-ready-tag': Boolean(selectedFinding.recipeId) }">{{ findingFixabilityLabel(selectedFinding) }}</span>
                 <code class="rule-inline-code">{{ selectedFinding.ruleId }}</code>
               </div>
-              <div class="inspector-actions">
+              <div v-if="!isHistoricalSnapshot" class="inspector-actions">
                 <button
-                  v-if="selectedFinding.recipeId === 'disable-mcp-server'"
+                  v-if="selectedFinding.recipeId && !isSuppressed(selectedFinding.id)"
                   type="button"
                   class="primary-action compact-action"
                   :disabled="busy"
-                  @click="emit('disable-mcp', selectedFinding.id)"
+                  @click="emit('remediate-finding', selectedFinding.id)"
                 >
-                  <Wrench :size="14" />停用此 MCP
+                  <Wrench :size="14" />{{ recipeButtonLabel(selectedFinding.recipeId) }}
                 </button>
+
                 <button
+                  v-if="isSuppressed(selectedFinding.id)"
                   type="button"
-                  class="suppress-btn"
-                  :class="{ restored: suppressedSet.has(selectedFinding.id) }"
+                  class="suppress-btn restored"
                   @click="emit('toggle-suppress', selectedFinding.id)"
                 >
-                  <Eye v-if="suppressedSet.has(selectedFinding.id)" :size="14" />
-                  <EyeOff v-else :size="14" />
-                  {{ suppressedSet.has(selectedFinding.id) ? '恢复关注' : '标记误报 / 忽略' }}
+                  <Eye :size="14" />恢复关注
                 </button>
+
+                <div v-else ref="trustMenuWrap" class="trust-dropdown-wrap">
+                  <button
+                    type="button"
+                    class="trust-menu-trigger"
+                    :aria-expanded="trustMenuOpen"
+                    aria-haspopup="menu"
+                    :disabled="busy"
+                    @click="trustMenuOpen = !trustMenuOpen"
+                  >
+                    <ShieldCheck :size="14" />信任 / 忽略 <ChevronDown :size="13" />
+                  </button>
+                  <div v-if="trustMenuOpen" class="trust-dropdown-menu" role="menu">
+                    <button
+                      v-if="canFingerprintTrust(selectedFinding)"
+                      type="button"
+                      class="trust-dropdown-item"
+                      role="menuitem"
+                      @click="trustMenuOpen = false; emit('trust-finding', selectedFinding.id, 'finding')"
+                    >
+                      <Fingerprint :size="15" />
+                      <span>
+                        <b>按指纹信任此项</b>
+                        <small>文件未变更前不再提醒，被篡改自动恢复检查</small>
+                      </span>
+                    </button>
+                    <button
+                      v-if="canFingerprintTrust(selectedFinding) && isSkillScopedPath(selectedFinding.evidence.relativePath)"
+                      type="button"
+                      class="trust-dropdown-item"
+                      role="menuitem"
+                      @click="trustMenuOpen = false; emit('trust-finding', selectedFinding.id, 'skill')"
+                    >
+                      <ShieldCheck :size="15" />
+                      <span>
+                        <b>信任整个技能目录</b>
+                        <small>整包指纹放行，上游更新或改动后自动重检</small>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      class="trust-dropdown-item muted-item"
+                      role="menuitem"
+                      @click="trustMenuOpen = false; emit('toggle-suppress', selectedFinding.id)"
+                    >
+                      <EyeOff :size="15" />
+                      <span>
+                        <b>仅临时隐藏</b>
+                        <small>仅在当前页面收起，可随时在“已信任/忽略”恢复</small>
+                      </span>
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
 
