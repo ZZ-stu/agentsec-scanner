@@ -1,20 +1,19 @@
 <script setup lang="ts">
-import { Cpu, HardDrive, LockKeyhole, ShieldCheck } from '@lucide/vue';
+import { Fingerprint, LockKeyhole, RotateCcw } from '@lucide/vue';
 
-defineProps<{ busy: boolean; targetCount: number; scannedCount?: number }>();
+defineProps<{ busy: boolean }>();
 </script>
 
 <template>
   <footer class="bottom-bar">
     <div class="engine-state">
       <span class="status-dot" :class="{ busy }" />
-      <b>{{ busy ? 'Worker 扫描执行中' : 'Sidecar 引擎就绪' }}</b>
+      <b>{{ busy ? '本地引擎执行中' : '本地引擎就绪' }}</b>
     </div>
     <div class="runtime-stats">
-      <span><Cpu :size="14" />21 项静态 + Ed25519 深度插件</span>
-      <span><HardDrive :size="14" />已发现 {{ targetCount }} 个智能体</span>
-      <span v-if="scannedCount !== undefined"><ShieldCheck :size="14" />本次会话已体检 {{ scannedCount }} 个</span>
-      <span><LockKeyhole :size="14" />只读沙箱 · 原始密钥零落盘</span>
+      <span><LockKeyhole :size="14" />只读沙箱探测 · 原始密钥零落盘</span>
+      <span><RotateCcw :size="14" />修改前自动备份 · 支持一键回滚</span>
+      <span><Fingerprint :size="14" />SHA-256 指纹校验（篡改自动失效）</span>
     </div>
   </footer>
 </template>

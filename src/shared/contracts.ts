@@ -195,8 +195,124 @@ export interface ScanResult {
   coverage: ScanCoverage;
   counts: RiskCounts;
   findings: Finding[];
+  trustedSuppressedCount?: number;
   diff?: ScanDiffSummary;
   inventory?: AssetInventory;
+}
+
+export type RemediationRecipeId =
+  | 'tighten-file-permissions'
+  | 'disable-mcp-server'
+  | 'add-mcp-timeout'
+  | 'strip-unicode-poisoning'
+  | 'harden-json-config'
+  | 'harden-toml-config'
+  | 'remove-dangerous-hook'
+  | 'quarantine-skill'
+  | 'quarantine-file';
+
+export type RemediationActionKind = 'chmod' | 'config' | 'sanitize' | 'mcp-disable' | 'quarantine';
+
+export interface RemediationDiffLine {
+  kind: 'context' | 'remove' | 'add';
+  text: string;
+}
+
+export interface RemediationQuarantineInfo {
+  kind: 'skill' | 'file';
+  sourceRelativePath: string;
+  fileCount: number;
+}
+
+export interface RemediationPreview {
+  planId: string;
+  scanId: string;
+  targetId: string;
+  findingId: string;
+  recipeId: RemediationRecipeId;
+  actionKind: RemediationActionKind;
+  actionLabel: string;
+  relativePath: string;
+  summary: string;
+  userImpact: string;
+  impactedFindingCount: number;
+  impactedRules: string[];
+  reversible: boolean;
+  warnings?: string[];
+  diffLines?: RemediationDiffLine[];
+  quarantineInfo?: RemediationQuarantineInfo;
+}
+
+export type TrustScope = 'finding' | 'file' | 'skill';
+
+export type TrustEntryStatus = 'active' | 'tampered' | 'stale';
+
+export interface TrustEntry {
+  id: string;
+  targetId: string;
+  targetName: string;
+  scope: TrustScope;
+  relativePath: string;
+  ruleId?: string;
+  title: string;
+  contentHash: string;
+  createdAt: string;
+  status: TrustEntryStatus;
+  statusNote?: string;
+}
+
+export interface QuarantineItem {
+  transactionId: string;
+  targetId: string;
+  targetName: string;
+  kind: 'skill' | 'file';
+  sourceRelativePath: string;
+  fileCount: number;
+  quarantinedAt: string;
+  reason: string;
+  ruleIds: string[];
+  status: 'quarantined' | 'restored' | 'purged';
+}
+
+export interface BatchRemediationItemPreview {
+  findingId: string;
+  ruleId: string;
+  title: string;
+  severity: Severity;
+  recipeId: RemediationRecipeId;
+  actionKind: RemediationActionKind;
+  actionLabel: string;
+  relativePath: string;
+  defaultSelected: boolean;
+  group: 'safe' | 'confirm';
+  summary: string;
+  userImpact: string;
+  impactedFindingCount: number;
+  impactedRules: string[];
+  diffLines?: RemediationDiffLine[];
+  quarantineInfo?: RemediationQuarantineInfo;
+}
+
+export interface BatchRemediationPreview {
+  scanId: string;
+  targetId: string;
+  items: BatchRemediationItemPreview[];
+  safeCount: number;
+  confirmCount: number;
+}
+
+export interface TrustFindingOutcome {
+  entry: TrustEntry;
+  rescan: ScanResult;
+}
+
+export interface RemoveTrustOutcome {
+  ok: true;
+  rescan?: ScanResult;
+}
+
+export interface PruneTrustOutcome {
+  removedCount: number;
 }
 
 export interface McpDisablePreview {
@@ -226,6 +342,7 @@ export interface RemediationItem {
   title: string;
   relativePath: string;
   recipeId: string;
+  ruleId?: string;
   serverName?: string;
   selector?: string;
 }
@@ -244,6 +361,7 @@ export interface RemediationTransaction {
   targetId: string;
   createdAt: string;
   status: 'applied' | 'rolled_back' | 'failed';
+  actionKind?: RemediationActionKind;
   changedCount: number;
   message: string;
   rescan?: ScanResult;
@@ -289,8 +407,18 @@ export interface DesktopBridge {
   cancelActiveScan: () => Promise<void>;
   planSafeFixes: (scanId: string) => Promise<RemediationPlan>;
   planMcpDisable: (scanId: string, findingId: string) => Promise<McpDisablePreview>;
+  previewRemediation: (scanId: string, findingId: string) => Promise<RemediationPreview>;
+  previewBatchRemediation: (scanId: string) => Promise<BatchRemediationPreview>;
+  planSelectedFixes: (scanId: string, findingIds: string[]) => Promise<RemediationPlan>;
   applySafeFixes: (planId: string) => Promise<RemediationTransaction>;
   rollback: (transactionId: string) => Promise<RemediationTransaction>;
+  listQuarantine: () => Promise<QuarantineItem[]>;
+  restoreQuarantine: (transactionId: string, alsoTrust?: boolean, sourceRelativePath?: string) => Promise<RemediationTransaction>;
+  purgeQuarantine: (transactionId: string, sourceRelativePath?: string) => Promise<void>;
+  listTrustEntries: () => Promise<TrustEntry[]>;
+  trustFinding: (scanId: string, findingId: string, scope: TrustScope) => Promise<TrustFindingOutcome>;
+  removeTrustEntry: (entryId: string) => Promise<RemoveTrustOutcome>;
+  pruneStaleTrustEntries: () => Promise<PruneTrustOutcome>;
   listHistory: () => Promise<RemediationTransaction[]>;
   listScans: (targetId?: string) => Promise<ScanResult[]>;
   previewFinding: (scanId: string, findingId: string) => Promise<FindingPreview>;
@@ -305,10 +433,20 @@ export type WorkerRequest =
   | { schemaVersion: typeof WORKER_SCHEMA_VERSION; requestId: string; operation: 'export-sarif'; scanId: string }
   | { schemaVersion: typeof WORKER_SCHEMA_VERSION; requestId: string; operation: 'plan-fixes'; scanId: string }
   | { schemaVersion: typeof WORKER_SCHEMA_VERSION; requestId: string; operation: 'plan-mcp-disable'; scanId: string; findingId: string }
+  | { schemaVersion: typeof WORKER_SCHEMA_VERSION; requestId: string; operation: 'preview-remediation'; scanId: string; findingId: string }
+  | { schemaVersion: typeof WORKER_SCHEMA_VERSION; requestId: string; operation: 'preview-batch-remediation'; scanId: string }
+  | { schemaVersion: typeof WORKER_SCHEMA_VERSION; requestId: string; operation: 'plan-selected-fixes'; scanId: string; findingIds: string[] }
   | { schemaVersion: typeof WORKER_SCHEMA_VERSION; requestId: string; operation: 'preview-finding'; scanId: string; findingId: string }
   | { schemaVersion: typeof WORKER_SCHEMA_VERSION; requestId: string; operation: 'resolve-finding-path'; scanId: string; findingId: string }
   | { schemaVersion: typeof WORKER_SCHEMA_VERSION; requestId: string; operation: 'apply-fixes'; planId: string }
   | { schemaVersion: typeof WORKER_SCHEMA_VERSION; requestId: string; operation: 'rollback'; transactionId: string }
+  | { schemaVersion: typeof WORKER_SCHEMA_VERSION; requestId: string; operation: 'list-quarantine' }
+  | { schemaVersion: typeof WORKER_SCHEMA_VERSION; requestId: string; operation: 'restore-quarantine'; transactionId: string; alsoTrust?: boolean; sourceRelativePath?: string }
+  | { schemaVersion: typeof WORKER_SCHEMA_VERSION; requestId: string; operation: 'purge-quarantine'; transactionId: string; sourceRelativePath?: string }
+  | { schemaVersion: typeof WORKER_SCHEMA_VERSION; requestId: string; operation: 'list-trust' }
+  | { schemaVersion: typeof WORKER_SCHEMA_VERSION; requestId: string; operation: 'trust-finding'; scanId: string; findingId: string; scope: TrustScope }
+  | { schemaVersion: typeof WORKER_SCHEMA_VERSION; requestId: string; operation: 'remove-trust'; entryId: string }
+  | { schemaVersion: typeof WORKER_SCHEMA_VERSION; requestId: string; operation: 'prune-trust' }
   | { schemaVersion: typeof WORKER_SCHEMA_VERSION; requestId: string; operation: 'history' }
   | { schemaVersion: typeof WORKER_SCHEMA_VERSION; requestId: string; operation: 'scan-history'; targetId?: string };
 
@@ -324,12 +462,20 @@ export type WorkerPayload =
   | ScanResult
   | ScanResult[]
   | SarifExportPayload
+  | RemediationPreview
+  | BatchRemediationPreview
   | McpDisablePreview
   | FindingPreview
   | ResolvedFindingPath
   | RemediationPlan
   | RemediationTransaction
-  | RemediationTransaction[];
+  | RemediationTransaction[]
+  | QuarantineItem[]
+  | TrustEntry[]
+  | TrustFindingOutcome
+  | RemoveTrustOutcome
+  | PruneTrustOutcome
+  | { ok: true };
 
 export type WorkerMessage =
   | { schemaVersion: typeof WORKER_SCHEMA_VERSION; type: 'event'; requestId: string; event: DesktopEvent }

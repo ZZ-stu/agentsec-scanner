@@ -5,17 +5,34 @@ import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
 
 import type {
+  BatchRemediationPreview,
   FindingPreview,
   McpDisablePreview,
+  PruneTrustOutcome,
+  QuarantineItem,
   RemediationPlan,
+  RemediationPreview,
   RemediationTransaction,
+  RemoveTrustOutcome,
   ResolvedFindingPath,
   SarifExportOutcome,
   SarifExportPayload,
   ScanResult,
   TargetSummary,
+  TrustEntry,
+  TrustFindingOutcome,
 } from '../shared/contracts';
-import { findingIdSchema, planIdSchema, scanIdSchema, scanOptionsSchema, targetIdSchema, transactionIdSchema } from '../shared/schemas';
+import {
+  findingIdSchema,
+  findingIdsSchema,
+  planIdSchema,
+  scanIdSchema,
+  scanOptionsSchema,
+  targetIdSchema,
+  transactionIdSchema,
+  trustEntryIdSchema,
+  trustScopeSchema,
+} from '../shared/schemas';
 import { WorkerClient } from './worker-client';
 
 const CHANNELS = {
@@ -26,10 +43,20 @@ const CHANNELS = {
   cancel: 'agentsec:cancel-scan',
   plan: 'agentsec:plan-fixes',
   planMcpDisable: 'agentsec:plan-mcp-disable',
+  previewRemediation: 'agentsec:preview-remediation',
+  previewBatchRemediation: 'agentsec:preview-batch-remediation',
+  planSelectedFixes: 'agentsec:plan-selected-fixes',
   previewFinding: 'agentsec:preview-finding',
   revealFinding: 'agentsec:reveal-finding',
   apply: 'agentsec:apply-fixes',
   rollback: 'agentsec:rollback',
+  listQuarantine: 'agentsec:list-quarantine',
+  restoreQuarantine: 'agentsec:restore-quarantine',
+  purgeQuarantine: 'agentsec:purge-quarantine',
+  listTrust: 'agentsec:list-trust',
+  trustFinding: 'agentsec:trust-finding',
+  removeTrust: 'agentsec:remove-trust',
+  pruneTrust: 'agentsec:prune-trust',
   history: 'agentsec:history',
   scanHistory: 'agentsec:scan-history',
   event: 'agentsec:event',
@@ -119,6 +146,23 @@ const registerIpc = (): void => {
     const findingId = findingIdSchema.parse(rawFindingId);
     return worker().request<McpDisablePreview>({ operation: 'plan-mcp-disable', scanId, findingId });
   });
+  ipcMain.handle(CHANNELS.previewRemediation, async (event, rawScanId: unknown, rawFindingId: unknown): Promise<RemediationPreview> => {
+    assertTrusted(event);
+    const scanId = scanIdSchema.parse(rawScanId);
+    const findingId = findingIdSchema.parse(rawFindingId);
+    return worker().request<RemediationPreview>({ operation: 'preview-remediation', scanId, findingId });
+  });
+  ipcMain.handle(CHANNELS.previewBatchRemediation, async (event, rawScanId: unknown): Promise<BatchRemediationPreview> => {
+    assertTrusted(event);
+    const scanId = scanIdSchema.parse(rawScanId);
+    return worker().request<BatchRemediationPreview>({ operation: 'preview-batch-remediation', scanId });
+  });
+  ipcMain.handle(CHANNELS.planSelectedFixes, async (event, rawScanId: unknown, rawFindingIds: unknown): Promise<RemediationPlan> => {
+    assertTrusted(event);
+    const scanId = scanIdSchema.parse(rawScanId);
+    const findingIds = findingIdsSchema.parse(rawFindingIds);
+    return worker().request<RemediationPlan>({ operation: 'plan-selected-fixes', scanId, findingIds });
+  });
   ipcMain.handle(CHANNELS.previewFinding, async (event, rawScanId: unknown, rawFindingId: unknown): Promise<FindingPreview> => {
     assertTrusted(event);
     const scanId = scanIdSchema.parse(rawScanId);
@@ -141,6 +185,62 @@ const registerIpc = (): void => {
     assertTrusted(event);
     const transactionId = transactionIdSchema.parse(rawTransactionId);
     return worker().request<RemediationTransaction>({ operation: 'rollback', transactionId });
+  });
+  ipcMain.handle(CHANNELS.listQuarantine, async (event): Promise<QuarantineItem[]> => {
+    assertTrusted(event);
+    return worker().request<QuarantineItem[]>({ operation: 'list-quarantine' });
+  });
+  ipcMain.handle(
+    CHANNELS.restoreQuarantine,
+    async (event, rawTransactionId: unknown, rawAlsoTrust?: unknown, rawSourcePath?: unknown): Promise<RemediationTransaction> => {
+      assertTrusted(event);
+      const transactionId = transactionIdSchema.parse(rawTransactionId);
+      const alsoTrust = rawAlsoTrust === true;
+      const sourceRelativePath = typeof rawSourcePath === 'string' && rawSourcePath.trim()
+        ? rawSourcePath.trim().slice(0, 2048)
+        : undefined;
+      return worker().request<RemediationTransaction>({
+        operation: 'restore-quarantine',
+        transactionId,
+        alsoTrust,
+        ...(sourceRelativePath ? { sourceRelativePath } : {}),
+      });
+    },
+  );
+  ipcMain.handle(
+    CHANNELS.purgeQuarantine,
+    async (event, rawTransactionId: unknown, rawSourcePath?: unknown): Promise<void> => {
+      assertTrusted(event);
+      const transactionId = transactionIdSchema.parse(rawTransactionId);
+      const sourceRelativePath = typeof rawSourcePath === 'string' && rawSourcePath.trim()
+        ? rawSourcePath.trim().slice(0, 2048)
+        : undefined;
+      await worker().request<{ ok: true }>({
+        operation: 'purge-quarantine',
+        transactionId,
+        ...(sourceRelativePath ? { sourceRelativePath } : {}),
+      });
+    },
+  );
+  ipcMain.handle(CHANNELS.listTrust, async (event): Promise<TrustEntry[]> => {
+    assertTrusted(event);
+    return worker().request<TrustEntry[]>({ operation: 'list-trust' });
+  });
+  ipcMain.handle(CHANNELS.trustFinding, async (event, rawScanId: unknown, rawFindingId: unknown, rawScope: unknown): Promise<TrustFindingOutcome> => {
+    assertTrusted(event);
+    const scanId = scanIdSchema.parse(rawScanId);
+    const findingId = findingIdSchema.parse(rawFindingId);
+    const scope = trustScopeSchema.parse(rawScope);
+    return worker().request<TrustFindingOutcome>({ operation: 'trust-finding', scanId, findingId, scope });
+  });
+  ipcMain.handle(CHANNELS.removeTrust, async (event, rawEntryId: unknown): Promise<RemoveTrustOutcome> => {
+    assertTrusted(event);
+    const entryId = trustEntryIdSchema.parse(rawEntryId);
+    return worker().request<RemoveTrustOutcome>({ operation: 'remove-trust', entryId });
+  });
+  ipcMain.handle(CHANNELS.pruneTrust, async (event): Promise<PruneTrustOutcome> => {
+    assertTrusted(event);
+    return worker().request<PruneTrustOutcome>({ operation: 'prune-trust' });
   });
   ipcMain.handle(CHANNELS.history, async (event): Promise<RemediationTransaction[]> => {
     assertTrusted(event);

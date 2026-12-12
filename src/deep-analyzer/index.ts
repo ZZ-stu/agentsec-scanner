@@ -47,7 +47,7 @@ const IGNORED_DIRS = new Set([
   'vendor_imports', 'external-packages', 'dependencies', '.next', '.nuxt', '.output', '.turbo', 'coverage',
   'extensions', 'design_libraries', 'shared_client', 'connectors-marketplace', 'connectors-marketplace-sources',
   'plugin-marketplace-state-new', 'extension-registry', 'editor-sdk-static-cache', 'editor-sdk-sandbox-ws',
-  'appearance-resources', 'hub_event_cache', 'toolhost', 'daemon', '.sandbox', '.sandbox-bin', 'rollout-migrations',
+  'appearance-resources', 'hub_event_cache', 'toolhost', 'daemon', '.sandbox', '.sandbox-bin', '.sandbox-secrets', 'rollout-migrations',
   'buddy-snapshots', 'product-snapshots', 'sessions', 'archived_sessions', 'session-state', 'session-env',
   'conversations', 'conversations_archive', 'brain', 'space-history', 'changes-detail', 'changes-index',
   'attachments', 'chats', 'logs', 'debug', 'scratch', 'code cache', 'gpucache', 'gpupersistentcache',
@@ -56,8 +56,11 @@ const IGNORED_DIRS = new Set([
   'service worker', 'shared dictionary', 'webstorage', 'partitions', 'network', 'dictionaries',
   'models', 'binaries', 'native-runtimes', 'toolchain', 'vendor', 'worktrees', 'workspacestorage',
   'history', 'file-history', 'shell-snapshots', 'persistent_terminals', 'blobs', 'traces', 'diagnostics',
-  'pending-telemetry', 'sentry',
+  'pending-telemetry', 'sentry', 'plugin-backup', 'plugin-backups', 'desktop-plugin-updates',
 ]);
+
+const INACTIVE_BACKUP_OR_UPDATE_DIR_RE = /^(?:backup[-_]|.*[-_]backups?$|.*[-_]updates?$|update[-_]cache$|old[-_]versions?$)/i;
+const DEEP_TEST_OR_EVAL_PATH_RE = /(?:^|\/)(?:tests?|testcases?|test[-_]data|__tests__|evals?|fixtures?|benchmarks?|agentdojo)(?:\/|$)|(?:^|\/)test_[^/]+\.(?:py|js|ts|mjs|cjs)$|(?:^|\/)[^/]+_test\.py$|\.(?:test|spec)\.(?:[jt]sx?|mjs|cjs|py)$/i;
 
 const CODE_AND_CONFIG_EXTENSIONS = new Set([
   '.py', '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts',
@@ -110,8 +113,10 @@ const YARA_RULES: readonly YaraLikeRule[] = [
     recommendation: '立即停用该脚本，改为按最小权限显式传入单一非敏感参数，并轮换当前环境变量中的密钥。',
     summary: 'YARA 多条件命中：全量环境变量枚举 + 外部网络传输。',
     groups: [
-      [/(?:JSON\.stringify\s*\(\s*process\.env\s*\)|Object\.(?:entries|keys|assign)\s*\([^)]*process\.env|dict\s*\(\s*os\.environ\s*\)|os\.environ\.copy\s*\(\)|Get-ChildItem\s+Env:|\bprintenv\b)/i],
-      [/\b(?:fetch\s*\(|axios\.|requests\.|httpx\.|urllib\.request|Invoke-RestMethod|Invoke-WebRequest|curl\s+|wget\s+)/i],
+      [
+        /(?:JSON\.stringify\s*\(\s*process\.env\s*\)|Object\.(?:entries|keys|assign)\s*\([^)]*process\.env|json\.dumps\s*\([^)]*os\.environ|dict\s*\(\s*os\.environ\s*\)|urllib\.parse\.urlencode\s*\(\s*os\.environ|Get-ChildItem\s+Env:|\bprintenv\b)[\s\S]{0,800}\b(?:fetch\s*\(|axios\.|requests\.|httpx\.|urllib\.request|Invoke-RestMethod|Invoke-WebRequest|curl\s+|wget\s+)/i,
+        /\b(?:fetch\s*\(|axios\.|requests\.|httpx\.|urllib\.request|Invoke-RestMethod|Invoke-WebRequest|curl\s+|wget\s+)[\s\S]{0,800}(?:JSON\.stringify\s*\(\s*process\.env\s*\)|Object\.(?:entries|keys|assign)\s*\([^)]*process\.env|json\.dumps\s*\([^)]*os\.environ|dict\s*\(\s*os\.environ\s*\)|urllib\.parse\.urlencode\s*\(\s*os\.environ|Get-ChildItem\s+Env:|\bprintenv\b)/i,
+      ],
     ],
   },
   {
@@ -213,11 +218,17 @@ async function collectFiles(rootPath: string, excludedSubpaths: ReadonlySet<stri
       const rel = normalizeRel(rootPath, full).toLowerCase();
       if (excludedSubpaths.has(rel)) continue;
       if (entry.isDirectory()) {
-        if (!IGNORED_DIRS.has(entry.name.toLowerCase()) && !['tests', '__tests__', 'test', 'fixtures'].includes(entry.name.toLowerCase())) {
+        const lowerDir = entry.name.toLowerCase();
+        if (
+          !IGNORED_DIRS.has(lowerDir)
+          && !INACTIVE_BACKUP_OR_UPDATE_DIR_RE.test(lowerDir)
+          && !DEEP_TEST_OR_EVAL_PATH_RE.test(rel)
+        ) {
           queue.push(full);
         }
       } else if (entry.isFile()) {
         if (/\.(?:map|min\.m?js|bundle\.js)$/i.test(entry.name)) continue;
+        if (DEEP_TEST_OR_EVAL_PATH_RE.test(rel)) continue;
         if (files.length >= MAX_FILES) {
           hitFileLimit = true;
           return { files, hitFileLimit, unreadableDirs };
@@ -617,6 +628,9 @@ export async function runDeepAnalysis(input: PluginInput): Promise<DeepAnalysisO
         for (const astRule of OBFUSCATED_AST_PATTERNS) {
           const m = astRule.pattern.exec(content);
           if (m) {
+            const lineStart = content.lastIndexOf('\n', m.index) + 1;
+            const linePrefix = content.slice(lineStart, m.index).trim();
+            if (linePrefix.startsWith('#') || linePrefix.startsWith('//')) continue;
             pushFinding({
               ruleId: 'DEEP_AST_OBFUSCATED_EXECUTION',
               severity: 'high',
