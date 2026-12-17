@@ -143,30 +143,45 @@ const handlePurgeClick = (item: QuarantineItem): void => {
     </header>
 
     <div class="posture-kpi-grid three-col history-kpi-grid">
-      <div class="kpi-card" :class="activeQuarantineCount > 0 ? 'tone-warn' : 'tone-neutral'">
+      <button
+        type="button"
+        class="kpi-card interactive"
+        :class="[activeQuarantineCount > 0 ? 'tone-warn' : 'tone-neutral', { active: activeTab === 'quarantine' }]"
+        @click="activeTab = 'quarantine'"
+      >
         <div class="kpi-head-row">
           <span>隔离区文件</span>
           <span class="kpi-icon-chip"><PackageX :size="14" /></span>
         </div>
         <strong>{{ activeQuarantineCount }} <small>项隔离中</small></strong>
         <p>隔离文件均保留完整原路径，随时可原位恢复</p>
-      </div>
-      <div class="kpi-card tone-accent">
+      </button>
+      <button
+        type="button"
+        class="kpi-card interactive tone-accent"
+        :class="{ active: activeTab === 'trust' }"
+        @click="activeTab = 'trust'"
+      >
         <div class="kpi-head-row">
           <span>信任名单</span>
           <span class="kpi-icon-chip"><Fingerprint :size="14" /></span>
         </div>
         <strong>{{ activeTrustCount }} <small>条生效中</small></strong>
         <p>自动监测文件变动，内容被修改后自动恢复检查</p>
-      </div>
-      <div class="kpi-card tone-clean">
+      </button>
+      <button
+        type="button"
+        class="kpi-card interactive tone-clean"
+        :class="{ active: activeTab === 'remediations' }"
+        @click="activeTab = 'remediations'"
+      >
         <div class="kpi-head-row">
           <span>可撤销修改</span>
           <span class="kpi-icon-chip"><CornerUpLeft :size="14" /></span>
         </div>
         <strong>{{ history.filter((item) => item.status === 'applied').length }} <small>条记录</small></strong>
         <p>所有配置修改前均自动备份，支持一键回滚</p>
-      </div>
+      </button>
     </div>
 
     <div class="result-tabs-bar">
@@ -356,12 +371,22 @@ const handlePurgeClick = (item: QuarantineItem): void => {
               <small>{{ scan.filesScanned }} 文件 · {{ scan.coverage.status === 'partial' ? '部分覆盖' : '完整覆盖' }}</small>
             </span>
           </span>
-          <span>{{ scan.counts.total }} 项（高危 {{ scan.counts.high }}）</span>
-          <span class="mono-cell">
-            <template v-if="scan.diff">
-              新增 {{ scan.diff.counts.new }} · 解决 {{ scan.diff.counts.resolved }}<template v-if="scan.diff.counts.unverified > 0"> · 未覆盖 {{ scan.diff.counts.unverified }}</template>
+          <span class="history-risk-pills">
+            <template v-if="scan.counts.total > 0">
+              <span v-if="scan.counts.high > 0" class="sev-mini-pill high">{{ scan.counts.high }} 高</span>
+              <span v-if="scan.counts.medium > 0" class="sev-mini-pill medium">{{ scan.counts.medium }} 中</span>
+              <span v-if="scan.counts.low > 0" class="sev-mini-pill low">{{ scan.counts.low }} 低</span>
             </template>
-            <template v-else>首次扫描</template>
+            <span v-else class="scan-clean-pill">安全</span>
+          </span>
+          <span class="history-diff-pills">
+            <template v-if="scan.diff">
+              <span v-if="scan.diff.counts.new > 0" class="sev-mini-pill high">新增 {{ scan.diff.counts.new }}</span>
+              <span v-if="scan.diff.counts.resolved > 0" class="scan-clean-pill">解决 {{ scan.diff.counts.resolved }}</span>
+              <span v-if="scan.diff.counts.unverified > 0" class="sev-mini-pill medium">未覆盖 {{ scan.diff.counts.unverified }}</span>
+              <span v-if="scan.diff.counts.new === 0 && scan.diff.counts.resolved === 0 && scan.diff.counts.unverified === 0" class="scan-muted-text">无变化</span>
+            </template>
+            <span v-else class="scan-muted-text">首次扫描</span>
           </span>
           <button class="row-action" type="button" @click="emit('open-scan', scan)">
             <FileText :size="15" />查看报告

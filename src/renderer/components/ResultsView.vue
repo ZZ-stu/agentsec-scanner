@@ -369,6 +369,13 @@ const scoreTone = computed<'clean' | 'medium' | 'high' | 'empty'>(() => {
   return 'high';
 });
 
+const heroBannerTone = computed<'tone-idle' | 'tone-high' | 'tone-medium' | 'tone-clean'>(() => {
+  if (isEmptyScan.value) return 'tone-idle';
+  if (activeCounts.value.high > 0) return 'tone-high';
+  if (activeCounts.value.total > 0) return 'tone-medium';
+  return 'tone-clean';
+});
+
 const scoreDashOffset = computed(() => {
   const circumference = 2 * Math.PI * 20;
   return circumference * (1 - securityScore.value / 100);
@@ -589,7 +596,7 @@ watch(
 
 <template>
   <section class="results-view">
-    <header class="results-hero compact">
+    <header class="results-hero compact" :class="heroBannerTone">
       <div class="hero-score-block">
         <div class="score-ring-wrap compact" :class="scoreTone" :aria-label="`安全评分 ${securityScore}`">
           <svg viewBox="0 0 48 48" class="score-ring-svg">
@@ -607,7 +614,7 @@ watch(
         </div>
         <div class="hero-copy-stack">
           <div class="hero-title-row">
-            <AgentAvatar :name="result.target.name" :adapter-id="result.target.adapterId" size="sm" />
+            <AgentAvatar :name="result.target.name" :adapter-id="result.target.adapterId" size="md" />
             <span class="hero-target-name">{{ result.target.name }}</span>
             <span class="hero-sep">/</span>
             <h1>{{ headerTitle }}</h1>
@@ -720,6 +727,7 @@ watch(
       <div v-if="activeTab === 'findings'" class="triage-controls">
         <div class="sev-inline-bar" role="group" aria-label="按风险等级筛选">
           <button
+            v-if="activeCounts.high > 0 || severityFilter === 'high'"
             type="button"
             class="sev-filter-pill high"
             :class="{ active: severityFilter === 'high' }"
@@ -728,6 +736,7 @@ watch(
             <span class="risk-dot high" />高 <b>{{ activeCounts.high }}</b>
           </button>
           <button
+            v-if="activeCounts.medium > 0 || severityFilter === 'medium'"
             type="button"
             class="sev-filter-pill medium"
             :class="{ active: severityFilter === 'medium' }"
@@ -736,6 +745,7 @@ watch(
             <span class="risk-dot medium" />中 <b>{{ activeCounts.medium }}</b>
           </button>
           <button
+            v-if="activeCounts.low > 0 || severityFilter === 'low'"
             type="button"
             class="sev-filter-pill low"
             :class="{ active: severityFilter === 'low' }"
@@ -754,9 +764,16 @@ watch(
           </button>
         </div>
 
-        <span class="toolbar-v-sep" aria-hidden="true" />
+        <span
+          v-if="activeCounts.actionable > 0 || activeCounts.notices > 0 || owaspFilter || visibleCategories.length > 1"
+          class="toolbar-v-sep"
+          aria-hidden="true"
+        />
 
-        <div class="chip-bar compact">
+        <div
+          v-if="activeCounts.actionable > 0 || activeCounts.notices > 0 || owaspFilter || visibleCategories.length > 1"
+          class="chip-bar compact"
+        >
           <button type="button" class="filter-chip" :class="{ active: categoryFilter === 'all' && severityFilter === 'all' && !owaspFilter }" @click="categoryFilter = 'all'; severityFilter = 'all'; owaspFilter = ''">全部</button>
           <button
             v-if="activeCounts.actionable > 0"
@@ -785,16 +802,18 @@ watch(
           >
             {{ owaspFilter }} <X :size="12" />
           </button>
-          <button
-            v-for="[key, label] in visibleCategories"
-            :key="key"
-            type="button"
-            class="filter-chip"
-            :class="{ active: categoryFilter === key }"
-            @click="categoryFilter = categoryFilter === key ? 'all' : key"
-          >
-            {{ label }} ({{ categoryCounts[key] }})
-          </button>
+          <template v-if="visibleCategories.length > 1">
+            <button
+              v-for="[key, label] in visibleCategories"
+              :key="key"
+              type="button"
+              class="filter-chip"
+              :class="{ active: categoryFilter === key }"
+              @click="categoryFilter = categoryFilter === key ? 'all' : key"
+            >
+              {{ label }} ({{ categoryCounts[key] }})
+            </button>
+          </template>
         </div>
       </div>
     </div>
@@ -937,16 +956,6 @@ watch(
               </div>
               <div v-if="!isHistoricalSnapshot" class="inspector-actions">
                 <button
-                  v-if="selectedFinding.recipeId && !isSuppressed(selectedFinding.id)"
-                  type="button"
-                  class="primary-action compact-action"
-                  :disabled="busy"
-                  @click="emit('remediate-finding', selectedFinding.id)"
-                >
-                  <Wrench :size="13" />{{ recipeButtonLabel(selectedFinding.recipeId) }}
-                </button>
-
-                <button
                   v-if="isSuppressed(selectedFinding.id)"
                   type="button"
                   class="suppress-btn restored"
@@ -1013,6 +1022,26 @@ watch(
             <h2 class="inspector-title">{{ selectedFinding.title }}</h2>
             <p class="inspector-explain">{{ selectedFinding.explanation }}</p>
 
+            <div
+              class="inspector-advice-callout"
+              :class="{ fixable: Boolean(selectedFinding.recipeId && !isSuppressed(selectedFinding.id) && !isHistoricalSnapshot) }"
+            >
+              <div class="inspector-advice-body">
+                <span class="inspector-label">修复建议</span>
+                <p class="inspector-rec">{{ selectedFinding.recommendation }}</p>
+              </div>
+              <div v-if="!isHistoricalSnapshot && !isSuppressed(selectedFinding.id) && selectedFinding.recipeId" class="inspector-advice-cta">
+                <button
+                  type="button"
+                  class="primary-action advice-action-btn"
+                  :disabled="busy"
+                  @click="emit('remediate-finding', selectedFinding.id)"
+                >
+                  <Wrench :size="14" />{{ recipeButtonLabel(selectedFinding.recipeId) }}
+                </button>
+              </div>
+            </div>
+
             <div class="inspector-section">
               <div class="inspector-location-bar">
                 <div class="location-path-main">
@@ -1071,16 +1100,10 @@ watch(
               </div>
             </div>
 
-            <div class="inspector-advice-grid" :class="{ single: !selectedFinding.standards?.length }">
-              <div class="inspector-advice-card">
-                <span class="inspector-label">修复建议</span>
-                <p class="inspector-rec">{{ selectedFinding.recommendation }}</p>
-              </div>
-              <div v-if="selectedFinding.standards?.length" class="inspector-standards-card">
-                <span class="inspector-label">对应安全标准</span>
-                <div class="standard-tags">
-                  <span v-for="tag in selectedFinding.standards" :key="tag" class="standard-pill">{{ tag }}</span>
-                </div>
+            <div v-if="selectedFinding.standards?.length" class="inspector-standards-bar">
+              <span class="inspector-label">对应安全标准</span>
+              <div class="standard-tags">
+                <span v-for="tag in selectedFinding.standards" :key="tag" class="standard-pill">{{ tag }}</span>
               </div>
             </div>
 

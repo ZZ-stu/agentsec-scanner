@@ -145,12 +145,20 @@ const postureStats = computed(() => {
   let actionableFixes = 0;
   let scoreSum = 0;
   let scoredCount = 0;
+  let topRiskTargetId = '';
+  let topRiskHigh = -1;
+  let topRiskTotal = -1;
   for (const t of props.targets) {
     const res = props.resultsByTarget[t.id];
     if (!res) continue;
     scanned += 1;
     const effective = summarizeEffectiveRisks(res, props.suppressedIds ?? []);
     if (effective.total > 0) riskyAgents += 1;
+    if (effective.total > 0 && (effective.high > topRiskHigh || (effective.high === topRiskHigh && effective.total > topRiskTotal))) {
+      topRiskHigh = effective.high;
+      topRiskTotal = effective.total;
+      topRiskTargetId = t.id;
+    }
     highFindings += effective.high;
     mediumFindings += effective.medium;
     lowFindings += effective.low;
@@ -161,7 +169,12 @@ const postureStats = computed(() => {
       scoredCount += 1;
     }
   }
-  const avgScore = scoredCount > 0 ? Math.round(scoreSum / scoredCount) : null;
+  const rawAvgScore = scoredCount > 0 ? Math.round(scoreSum / scoredCount) : null;
+  const avgScore = rawAvgScore === null
+    ? null
+    : highFindings > 0
+      ? Math.min(rawAvgScore, Math.max(25, 78 - highFindings * 2))
+      : rawAvgScore;
   const unscannedCount = Math.max(0, props.targets.length - scanned);
   return {
     scanned,
@@ -173,7 +186,16 @@ const postureStats = computed(() => {
     totalFindings,
     actionableFixes,
     avgScore,
+    topRiskTargetId,
   };
+});
+
+const heroTone = computed<'idle' | 'high' | 'medium' | 'clean'>(() => {
+  const s = postureStats.value;
+  if (s.scanned === 0) return 'idle';
+  if (s.highFindings > 0) return 'high';
+  if (s.totalFindings > 0) return 'medium';
+  return 'clean';
 });
 
 const HERO_RING_CIRCUMFERENCE = 2 * Math.PI * 26;
@@ -185,7 +207,7 @@ const heroGaugeOffset = computed(() => {
 const heroHeadline = computed(() => {
   const s = postureStats.value;
   if (s.scanned === 0) return `已识别 ${props.targets.length} 个本机 AI 应用，随时开始体检`;
-  if (s.highFindings > 0) return `发现 ${s.highFindings} 项高危待处置，建议优先查看`;
+  if (s.highFindings > 0) return `发现 ${s.highFindings} 项高危待处置，建议优先处理`;
   if (s.totalFindings > 0) return `未发现高危隐患，另有 ${s.totalFindings} 项中低风险提示`;
   return '本机智能体整体安全态势良好';
 });
@@ -193,7 +215,7 @@ const heroHeadline = computed(() => {
 const heroSubline = computed(() => {
   const s = postureStats.value;
   if (s.scanned === 0) {
-    return '点击右上角「全部扫描」，即可一键检查本机 AI 应用的配置与扩展安全。';
+    return '点击右侧「一键全面体检」，即可快速检查本机 AI 应用的配置、扩展与权限安全。';
   }
   const fixPart = s.actionableFixes > 0
     ? `，其中 ${s.actionableFixes} 项支持一键修复（可撤回）`
@@ -215,28 +237,16 @@ const visibleGroupChips = computed(() => {
 <template>
   <section class="discovery-view">
     <header class="page-header discovery-page-header">
-      <div>
+      <div class="discovery-header-copy">
         <h1>本机 AI 智能体总览</h1>
         <p>自动识别本机安装的 AI 应用、Skill 扩展与 MCP 服务，点击任意条目查看证据并安全修复。</p>
       </div>
-      <div class="page-actions">
-        <button class="secondary-action" type="button" :disabled="busy" @click="emit('choose')">
-          <FolderPlus :size="14" />添加目录
+      <div class="page-actions discovery-header-actions">
+        <button class="secondary-action header-accent-action" type="button" :disabled="busy" @click="emit('choose')">
+          <FolderPlus :size="15" />添加目录
         </button>
-        <button v-if="completed && !busy" class="secondary-action" type="button" @click="emit('scan')">
-          <RefreshCw :size="14" />重新识别
-        </button>
-        <button
-          v-if="completed && postureStats.scanned > 0 && postureStats.unscannedCount > 0"
-          class="secondary-action"
-          type="button"
-          :disabled="busy"
-          @click="emit('scan-unscanned')"
-        >
-          <ScanLine :size="14" />扫描未检应用 ({{ postureStats.unscannedCount }})
-        </button>
-        <button v-if="completed && targets.length > 0" class="primary-action" type="button" :disabled="busy" @click="emit('scan-all')">
-          <Layers :size="14" />全部扫描 ({{ targets.length }})
+        <button v-if="completed && !busy" class="secondary-action header-outline-action" type="button" @click="emit('scan')">
+          <RefreshCw :size="15" />重新识别
         </button>
       </div>
     </header>
@@ -274,12 +284,12 @@ const visibleGroupChips = computed(() => {
     </section>
 
     <template v-else>
-      <!-- Scheme B: Security Command Hero Banner -->
-      <section class="command-hero-banner" aria-label="综合安全态势">
+      <!-- Adaptive Security Posture Hero Banner -->
+      <section class="command-hero-banner" :class="`tone-${heroTone}`" aria-label="综合安全态势">
         <div class="command-hero-main">
           <div
             class="hero-gauge-wrap"
-            :class="postureStats.avgScore === null ? 'tone-neutral' : `tone-${scoreToneFor(postureStats.avgScore)}`"
+            :class="postureStats.avgScore === null ? 'tone-neutral' : `tone-${heroTone}`"
           >
             <svg class="hero-gauge-svg" viewBox="0 0 64 64" aria-hidden="true">
               <circle cx="32" cy="32" r="26" class="hero-gauge-bg" />
@@ -295,34 +305,103 @@ const visibleGroupChips = computed(() => {
             </svg>
             <div class="hero-gauge-center">
               <strong>{{ postureStats.avgScore === null ? '—' : postureStats.avgScore }}</strong>
-              <small v-if="postureStats.avgScore !== null">分</small>
+              <small>{{ postureStats.avgScore === null ? '待检' : '分' }}</small>
             </div>
           </div>
 
           <div class="command-hero-copy">
             <h2>{{ heroHeadline }}</h2>
             <p>{{ heroSubline }}</p>
+
+            <div class="command-hero-tiles">
+              <button
+                type="button"
+                class="hero-metric-tile kpi-danger interactive"
+                :class="{ active: activeGroup === 'risky', danger: postureStats.highFindings > 0 }"
+                title="点击筛选存在风险的应用"
+                @click="activeGroup = activeGroup === 'risky' ? 'all' : 'risky'"
+              >
+                <span>高危待办</span>
+                <strong>{{ postureStats.highFindings }}<small> 项</small></strong>
+              </button>
+              <div class="hero-metric-tile kpi-clean" :class="{ clean: postureStats.actionableFixes > 0 }">
+                <span>可一键修复</span>
+                <strong>{{ postureStats.actionableFixes }}<small> 项</small></strong>
+              </div>
+              <div class="hero-metric-tile kpi-primary">
+                <span>已体检</span>
+                <strong>{{ postureStats.scanned }}<small>/{{ targets.length }}</small></strong>
+              </div>
+            </div>
           </div>
         </div>
 
-        <div class="command-hero-tiles">
+        <div v-if="targets.length > 0" class="command-hero-cta">
           <button
+            v-if="postureStats.scanned === 0"
+            class="primary-action hero-primary-cta"
             type="button"
-            class="hero-metric-tile interactive"
-            :class="{ active: activeGroup === 'risky', danger: postureStats.highFindings > 0 }"
-            title="点击筛选存在风险的应用"
-            @click="activeGroup = activeGroup === 'risky' ? 'all' : 'risky'"
+            :disabled="busy"
+            @click="emit('scan-all')"
           >
-            <span>高危待办</span>
-            <strong>{{ postureStats.highFindings }}</strong>
+            <Layers :size="15" />一键全面体检 ({{ targets.length }})
           </button>
-          <div class="hero-metric-tile" :class="{ clean: postureStats.actionableFixes > 0 }">
-            <span>可自动修复</span>
-            <strong>{{ postureStats.actionableFixes }}</strong>
-          </div>
-          <div class="hero-metric-tile">
-            <span>已覆盖</span>
-            <strong>{{ postureStats.scanned }}<small>/{{ targets.length }}</small></strong>
+          <button
+            v-else-if="postureStats.highFindings > 0 && postureStats.topRiskTargetId"
+            class="primary-action hero-primary-cta danger-cta"
+            type="button"
+            :disabled="busy"
+            @click="emit('view-report', postureStats.topRiskTargetId)"
+          >
+            立即处理 {{ postureStats.highFindings }} 项高危<ArrowRight :size="15" />
+          </button>
+          <button
+            v-else-if="postureStats.totalFindings > 0 && postureStats.topRiskTargetId"
+            class="primary-action hero-primary-cta"
+            type="button"
+            :disabled="busy"
+            @click="emit('view-report', postureStats.topRiskTargetId)"
+          >
+            查看风险报告<ArrowRight :size="15" />
+          </button>
+          <button
+            v-else-if="postureStats.unscannedCount > 0"
+            class="primary-action hero-primary-cta"
+            type="button"
+            :disabled="busy"
+            @click="emit('scan-unscanned')"
+          >
+            <ScanLine :size="15" />扫描未检应用 ({{ postureStats.unscannedCount }})
+          </button>
+          <button
+            v-else
+            class="primary-action hero-primary-cta"
+            type="button"
+            :disabled="busy"
+            @click="emit('scan-all')"
+          >
+            <RefreshCw :size="15" />再次全面体检
+          </button>
+
+          <div v-if="postureStats.scanned > 0" class="hero-secondary-links">
+            <button
+              v-if="postureStats.unscannedCount > 0 && postureStats.totalFindings > 0"
+              class="hero-link-btn"
+              type="button"
+              :disabled="busy"
+              @click="emit('scan-unscanned')"
+            >
+              <ScanLine :size="13" />扫描未检 ({{ postureStats.unscannedCount }})
+            </button>
+            <button
+              v-if="postureStats.totalFindings > 0 || postureStats.unscannedCount > 0"
+              class="hero-link-btn"
+              type="button"
+              :disabled="busy"
+              @click="emit('scan-all')"
+            >
+              <RefreshCw :size="13" />全部重新扫描 ({{ targets.length }})
+            </button>
           </div>
         </div>
       </section>

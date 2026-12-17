@@ -137,9 +137,11 @@ const badgeForTarget = (targetId: string): { text: string; tone: 'high' | 'mediu
             type="button"
             class="rail-filter-toggle"
             :class="{ active: onlyRisky }"
+            :aria-pressed="onlyRisky"
+            :title="onlyRisky ? '当前仅显示存在风险的应用，点击查看全部' : '点击仅筛选存在风险的应用'"
             @click="onlyRisky = !onlyRisky"
           >
-            {{ onlyRisky ? '全部' : '仅风险' }}
+            仅风险 ({{ riskyScannedCount }})
           </button>
         </div>
 
