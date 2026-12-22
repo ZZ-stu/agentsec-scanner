@@ -1,6 +1,6 @@
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { copyFile, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
@@ -111,5 +111,26 @@ for (const entry of await readdir(modelSrcDir)) {
   await copyFile(path.join(modelSrcDir, entry), path.join(modelOutDir, entry));
 }
 console.log(`Verified & bundled offline ONNX model (${modelManifest.variant || 'default'}) into dist-worker/models.`);
+
+// Bundle target-platform onnxruntime-node + onnxruntime-common into dist-worker/node_modules/
+// so packaged Electron apps (which ship dist-worker as extraResource outside app.asar) can load
+// native ONNX inference completely offline on clean machines without a system Node/dev tree.
+const ortTargetPlatform = process.env.AGENTSEC_TARGET_PLATFORM || process.platform;
+const ortTargetArch = process.env.AGENTSEC_TARGET_ARCH || process.arch;
+const ortNodeSrc = path.join(repoRoot, 'node_modules', 'onnxruntime-node');
+const ortCommonSrc = path.join(repoRoot, 'node_modules', 'onnxruntime-common');
+const ortBinSrc = path.join(ortNodeSrc, 'bin', 'napi-v6', ortTargetPlatform, ortTargetArch);
+if (existsSync(ortBinSrc) && existsSync(ortCommonSrc)) {
+  const ortNodeDst = path.join(repoRoot, 'dist-worker', 'node_modules', 'onnxruntime-node');
+  const ortCommonDst = path.join(repoRoot, 'dist-worker', 'node_modules', 'onnxruntime-common');
+  await mkdir(path.join(ortNodeDst, 'bin', 'napi-v6', ortTargetPlatform), { recursive: true });
+  await mkdir(ortCommonDst, { recursive: true });
+  await copyFile(path.join(ortNodeSrc, 'package.json'), path.join(ortNodeDst, 'package.json'));
+  await cp(path.join(ortNodeSrc, 'dist'), path.join(ortNodeDst, 'dist'), { recursive: true });
+  await cp(ortBinSrc, path.join(ortNodeDst, 'bin', 'napi-v6', ortTargetPlatform, ortTargetArch), { recursive: true });
+  await copyFile(path.join(ortCommonSrc, 'package.json'), path.join(ortCommonDst, 'package.json'));
+  await cp(path.join(ortCommonSrc, 'dist'), path.join(ortCommonDst, 'dist'), { recursive: true });
+  console.log(`Bundled onnxruntime-node (${ortTargetPlatform}/${ortTargetArch}) into dist-worker/node_modules.`);
+}
 
 console.log(`Signed built-in deep analyzer plugin (${entrypointSha256.slice(0, 16)}…).`);

@@ -188,7 +188,7 @@ export function inspectOnnxModelStatus(): {
   }
   const verified = verifyOnnxModelDirectory(dir);
   return {
-    available: verified.ok,
+    available: verified.ok && loadOrtModule() !== null,
     modelName: ONNX_MODEL_LABEL,
     modelBytes: verified.modelBytes,
   };
@@ -199,6 +199,11 @@ const loadOrtModule = (): OrtModuleLike | null => {
     typeof __filename === 'string' ? __filename : path.join(process.cwd(), 'package.json'),
     path.join(process.cwd(), 'package.json'),
   ];
+  if (process.env.NODE_PATH) {
+    for (const entry of process.env.NODE_PATH.split(path.delimiter).filter(Boolean)) {
+      bases.push(path.join(entry, '_anchor.js'));
+    }
+  }
   for (const base of bases) {
     try {
       const req = createRequire(base);
