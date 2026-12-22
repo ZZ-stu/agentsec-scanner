@@ -830,7 +830,7 @@ const extractPythonCallParts = (callNode: Parser.SyntaxNode) => {
 };
 
 const extractJsCallParts = (callNode: Parser.SyntaxNode) => {
-  const fnNode = callNode.childForFieldName('function');
+  const fnNode = callNode.childForFieldName('function') ?? callNode.childForFieldName('constructor');
   const argsNode = callNode.childForFieldName('arguments');
   const args = argsNode?.namedChildren ?? [];
   return { fnNode, fnText: fnNode?.text ?? '', args };
