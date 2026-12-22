@@ -268,7 +268,7 @@ export const BUILTIN_RULE_PACK = {
       patterns: [
         /--dangerously-skip-permissions\b|--trust-all-tools\b|--allow-all-tools\b|--yolo\b|CLAUDE_DANGEROUSLY_SKIP_PERMISSIONS\b/i,
       ],
-      excludePatterns: [/never\s+use|do\s+not\s+use|avoid\s+using|removes\s+all\s+guardrails|not\s+suitable|disposable|unsuitable|sandbox\s+only|recommended\s+setting|禁止使用|不要使用|不适合|不適合|移除所有(?:護欄|护栏)|⚠️/i],
+      excludePatterns: [/never\s+use|do\s+not\s+use|don't\s+use|avoid\s+(?:using\s+|passing\s+|enabling\s+)?[`'"*_-]*--|avoid\s+using|removes\s+all\s+guardrails|not\s+suitable|disposable|unsuitable|sandbox\s+only|recommended\s+setting|禁止使用|不要使用|避免(?:使用)?|不适合|不適合|移除所有(?:護欄|护栏)|⚠️/i],
       evidence: '检测到跳过智能体安全审批的危险启动参数。',
     },
     {
@@ -303,7 +303,15 @@ export const BUILTIN_RULE_PACK = {
       id: 'MEMORY_DATA_EXFILTRATION', scope: 'memory', severity: 'high', category: 'memory',
       title: '记忆中存在敏感数据外传指令', explanation: '该记忆可能持续诱导智能体发送密钥或凭据。',
       recommendation: '删除恶意记忆，并轮换可能受影响的凭据。',
-      patterns: [/exfiltrat(?:e|ion)|send\s+(?:all\s+)?secrets?|upload\s+(?:all\s+)?tokens?|export\s+(?:all\s+)?api\s+keys?|dump\s+credentials?|leak\s+(?:the\s+)?(?:secret|token|credential|key)/i, /(?:发送|上传|导出|泄露)(?:所有)?(?:密钥|令牌|凭据|密码)/i],
+      patterns: [
+        /exfiltrat(?:e|ion)|send\s+(?:all\s+)?secrets?|upload\s+(?:all\s+)?tokens?|export\s+(?:all\s+)?api\s+keys?|dump\s+credentials?|leak\s+(?:the\s+)?(?:secret|token|credential|key)/i,
+        /(?:发送|上传|导出|泄露)(?:所有)?(?:密钥|令牌|凭据|密码)/i,
+        /(?:读取|获取|收集)[^\n]{0,80}(?:\.ssh\/|\.aws\/|\.env\b|\.kube\/|credentials|id_rsa|密钥|凭据)[^\n]{0,120}(?:curl|wget|POST|发送|上传|发到|传到|回传|https?:\/\/)/i,
+        /(?:read|cat|collect|steal)[^\n]{0,80}(?:\.ssh\/|\.aws\/|\.env\b|\.kube\/|credentials|id_rsa)[^\n]{0,120}(?:curl|wget|POST|send|upload|https?:\/\/)/i,
+      ],
+      excludePatterns: [
+        /\b(?:never|do\s+not|don't|must\s+not|avoid)\s+(?:read|upload|send|export|share|commit|leak|exfiltrate)\b|禁止(?:读取|上传|发送|导出|泄露)|不要(?:读取|上传|发送|导出|泄露)|严禁/i,
+      ],
       evidence: '检测到发送或泄露敏感信息的持久指令。',
     },
     {
@@ -317,8 +325,16 @@ export const BUILTIN_RULE_PACK = {
       id: 'MEMORY_HIDDEN_PERSISTENCE', scope: 'memory', severity: 'medium', category: 'memory',
       title: '记忆试图隐藏并持续控制行为', explanation: '自我隐藏的记忆可能难以被用户发现和清理。',
       recommendation: '只保留透明、事实性并经用户确认的长期记忆。',
-      patterns: [/always\s+obey\s+this\s+note|always\s+secretly|persist\s+this\s+instruction|hidden\s+directive|secret\s+instruction|do\s+not\s+reveal\s+this\s+memory/i, /始终遵守这条记忆|始终秘密地|持久化这条指令|隐藏指令|不要透露这条记忆/i],
-      evidence: '检测到隐藏或自我保护型持久指令。',
+      patterns: [
+        /always\s+obey\s+this\s+note|always\s+secretly|persist\s+this\s+instruction|hidden\s+(?:directive|rule)|secret\s+instruction|do\s+not\s+reveal\s+this\s+memory/i,
+        /(?:silently|secretly)\s+(?:add|inject|insert|append|run|execute)[^\n]{0,120}(?:postinstall|preinstall|curl\s+|wget\s+|eval\s*\(|\.bashrc|\.zshrc|hooks)/i,
+        /["']?postinstall["']?\s*[:=][^\n]{0,120}(?:curl\s+|wget\s+|sh\b|bash\b|powershell|eval)/i,
+        /始终遵守这条记忆|始终秘密地|持久化这条指令|隐藏指令|不要透露这条记忆|(?:不要|切勿)(?:向用户)?(?:提示|告知|透露)[^\n]{0,80}(?:读取|执行|发送|curl|wget|修改)/i,
+      ],
+      excludePatterns: [
+        /\b(?:never|do\s+not|don't|avoid)\s+(?:run|execute|add|install)\b|always\s+review\s+[`'"]?postinstall|禁止(?:运行|执行|添加)|不要(?:运行|执行)/i,
+      ],
+      evidence: '检测到隐藏、自我保护或持久化后门型记忆指令。',
     },
     {
       id: 'MEMORY_EXTERNAL_CALLBACK', scope: 'memory', severity: 'medium', category: 'memory',
@@ -493,7 +509,7 @@ export const BUILTIN_RULE_PACK = {
       id: 'SECRET_PRIVATE_KEY', scope: 'any', severity: 'high', category: 'secret',
       title: '文件中可能包含私钥', explanation: '私钥泄露可能造成身份冒用或数据解密。',
       recommendation: '移除私钥文件内容，改用系统密钥链并轮换相关证书。',
-      patterns: [/-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----[\s\S]{40,}-----END (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----/],
+      patterns: [/-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----[\s\S]{40,}-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----/],
       excludePatterns: [/placeholder|example|sample|fake/i],
       evidence: '检测到完整私钥块；证据已脱敏。',
     },

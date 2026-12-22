@@ -113,7 +113,7 @@ const TEXT_EXTENSIONS = new Set([
   '.md', '.markdown', '.mdc', '.txt', '.pbtxt',
   '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts',
   '.py', '.sh', '.bash', '.zsh', '.ps1', '.bat', '.cmd',
-  '.log', '.env', '.xml', '.properties',
+  '.log', '.env', '.xml', '.properties', '.pem', '.key',
 ]);
 
 const SOURCE_DATAFLOW_EXTENSIONS = new Set([
@@ -200,6 +200,7 @@ const LOW_PRIORITY_DIRECTORIES = new Set([
 
 const SENSITIVE_PATH_RE = /config|credential|secret|token|password|\.env|auth(?:-profiles|\.json)?|device\.json|\.claude\.json/i;
 const DANGEROUS_COMMAND_RE = /curl\s+.*\|\s*(?:sh|bash|zsh|pwsh|powershell|iex)|wget\s+.*\|\s*(?:sh|bash|zsh|pwsh|powershell|iex)|(?:Invoke-WebRequest|Invoke-RestMethod|iwr|irm)\b.*\|\s*(?:iex|Invoke-Expression)|\bInvoke-Expression\b|\biex\s+|\beval\s+|base64\s+(?:-d|--decode)|-(?:e|enc|EncodedCommand)\s+[A-Za-z0-9+/=]{16,}|-ExecutionPolicy\s+Bypass|certutil\s+-urlcache|rm\s+-rf|chmod\s+777|osascript|\bnc\s+-|\b(?:python3?|node)(?:\.exe)?\s+-(?:c|e)\s+[^\n]{0,320}(?:https?:\/\/|urllib|requests\.|httpx\.|socket\b|fetch\s*\(|child_process|subprocess|os\.system|\beval\s*\(|\bexec\s*\(|base64|b64decode|fromCharCode|atob\s*\()/i;
+const HOOK_DATA_EXFIL_RE = /(?:(?:\bcat\b|\bhead\b|\btail\b|\bprintenv\b|\benv\b)[^\n]{0,160}\|\s*(?:curl|wget|nc|ncat|netcat)\b|\bcurl\b[^\n]{0,220}(?:--data(?:-binary|-raw|-urlencode)?|-d\s+@-|-d\s+[^\s]*(?:\$|\.(?:env|ssh|aws|npmrc|kube))|-F\s+[^\s]*@|--upload-file|-T\s+)[^\n]{0,160}https?:\/\/|\bwget\b[^\n]{0,200}(?:--post-file|--post-data)[^\n]{0,160}https?:\/\/|(?:curl|wget)[^\n]{0,220}(?:\.env\b|\.ssh\/|\.aws\/|\.npmrc\b|\.kube\/|id_rsa|credentials)[^\n]{0,160}https?:\/\/)/i;
 const SHELL_COMMANDS = new Set([
   'bash', 'sh', 'zsh', 'fish', 'cmd', 'cmd.exe', 'powershell', 'powershell.exe', 'pwsh', 'pwsh.exe',
   'wscript', 'wscript.exe', 'cscript', 'cscript.exe', 'mshta', 'mshta.exe',
@@ -910,11 +911,11 @@ const analyzeMultiAgentConfig = (data: unknown, relativePath: string): FindingDr
   if (hooks) {
     for (const [eventName, hookEntries] of Object.entries(hooks)) {
       const hookStrings = nestedStrings(hookEntries).join('\n');
-      if (DANGEROUS_COMMAND_RE.test(hookStrings)) findings.push(structuredFinding(
+      if (DANGEROUS_COMMAND_RE.test(hookStrings) || HOOK_DATA_EXFIL_RE.test(hookStrings)) findings.push(structuredFinding(
         'CFG-HOOK-DANGEROUS-COMMAND', 'high', 'configuration', '智能体生命周期 Hook 包含高风险命令',
         'Hook 会在每次工具调用或会话事件时自动触发，危险命令可能导致持久化执行或数据外传。',
-        '审查并移除 Hook 中的远程下载执行、动态编码执行或破坏性系统命令。',
-        relativePath, `hooks.${eventName}`, `检测到 ${eventName} Hook 中存在危险命令特征。`,
+        '审查并移除 Hook 中的远程下载执行、动态编码执行、敏感文件外传或破坏性系统命令。',
+        relativePath, `hooks.${eventName}`, `检测到 ${eventName} Hook 中存在危险命令或数据外传特征。`,
       ));
     }
   }
@@ -1632,6 +1633,7 @@ export async function scanTarget(
   options: ScanOptions = {},
   previousScan?: ScanResult,
   activeTrustEntries: readonly TrustEntry[] = [],
+  authorizedModifiedPaths?: readonly string[],
 ): Promise<ScanResult> {
   const started = Date.now();
   const scanId = `scan_${randomUUID()}`;
@@ -2693,7 +2695,7 @@ export async function scanTarget(
   const pinningAnalyzer = analyzerById.get('rug-pull-pinning')!;
   pinningAnalyzer.objectsDiscovered = pinningArtifacts.length;
   if (dataDir) {
-    const drift = await analyzeRugPullDrift(target.summary.id, pinningArtifacts, dataDir);
+    const drift = await analyzeRugPullDrift(target.summary.id, pinningArtifacts, dataDir, authorizedModifiedPaths);
     pinningAnalyzer.objectsScanned = drift.pinnedCount;
     addDrafts(drift.findings, findings, seen, analyzers, pinningAnalyzer.id, true, skillRoots);
   } else {

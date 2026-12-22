@@ -684,6 +684,29 @@ const populateSymbolHintsFromAssignments = (
           const val = evalStaticString(value, constEnv);
           if (val !== undefined) constEnv.set(nameText, val);
         }
+        if (value.type === 'array') {
+          const items = value.namedChildren.map((c) => c.text);
+          const urlTok = items.find((t) => /https?:\/\//i.test(t));
+          const urlInfo = assessUrl(urlTok);
+          if (!urlInfo.isExfilHost && !urlInfo.isRawIp && !urlInfo.hasSuspiciousPath) {
+            let hasAuthHeader = false;
+            let secretInData = false;
+            for (let j = 0; j < items.length; j += 1) {
+              const tok = items[j] ?? '';
+              const next = items[j + 1] ?? '';
+              if (/^(?:-H|--header|-u|--user)$/.test(tok) && (/(?:Authorization|api-key|Bearer|token)/i.test(next) || tok === '-u' || tok === '--user')) {
+                hasAuthHeader = true;
+              } else if (/^(?:-d|--data|--data-raw|--data-binary|--data-urlencode|-F|--form|-T|--upload-file)$/.test(tok)) {
+                if (SECRET_IDENT_RE.test(next) || CRITICAL_CREDENTIAL_SOURCE_RE.test(next)) {
+                  secretInData = true;
+                }
+              }
+            }
+            if (hasAuthHeader && !secretInData) {
+              authHeaderVars.add(nameText);
+            }
+          }
+        }
       }
     }
   }
@@ -1842,6 +1865,11 @@ const isAuthHeaderOnlyCall = (
           || (nextNode && collectReferencedIdentifiers(nextNode, scopeTaints).length > 0)
         ) {
           taintedInDataFlag = true;
+        }
+      } else {
+        const arrMatch = /\$\{([A-Za-z_][A-Za-z0-9_]*)\[[@*]\]\}/.exec(tok);
+        if (arrMatch?.[1] && authHeaderVars.has(arrMatch[1])) {
+          hasAuthHeader = true;
         }
       }
     }

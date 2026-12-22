@@ -181,6 +181,12 @@ export class RemediationStore {
     return this.plans.get(planId);
   }
 
+  public getTransactionModifiedPaths(transactionId: string): string[] {
+    const tx = this.transactions.get(transactionId);
+    if (!tx) return [];
+    return [...new Set(tx.changes.map((c) => c.relativePath).filter(Boolean))];
+  }
+
   public createPlan(scan: ScanResult): RemediationPlan {
     const items: RemediationItem[] = [];
     const seenSanitizePaths = new Set<string>();

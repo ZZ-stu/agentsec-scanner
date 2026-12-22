@@ -460,10 +460,27 @@ export async function analyzeRugPullDrift(
   targetId: string,
   artifacts: readonly PinningArtifact[],
   dataDirectory?: string,
+  authorizedModifiedPaths?: readonly string[],
 ): Promise<{ findings: StaticFindingDraft[]; pinnedCount: number }> {
   if (!dataDirectory || artifacts.length === 0) {
     return { findings: [], pinnedCount: 0 };
   }
+
+  const normalizedAuthorized = (authorizedModifiedPaths ?? [])
+    .map((p) => p.replace(/\\/g, '/').replace(/^\/+/, ''))
+    .filter(Boolean);
+  const isAuthorizedArtifactChange = (artifact: PinningArtifact): boolean => {
+    if (normalizedAuthorized.length === 0) return false;
+    const artRel = artifact.relativePath.replace(/\\/g, '/').replace(/^\/+/, '');
+    const skillRoot = artifact.kind === 'skill' && artifact.key.startsWith('skill:')
+      ? artifact.key.slice('skill:'.length).replace(/\\/g, '/').replace(/^\/+/, '')
+      : '';
+    return normalizedAuthorized.some((mod) =>
+      mod === artRel
+      || (skillRoot && skillRoot !== '.' && (mod === skillRoot || mod.startsWith(`${skillRoot}/`)))
+      || (skillRoot === '.' && !mod.includes('/')),
+    );
+  };
 
   const findings: StaticFindingDraft[] = [];
   const safeId = targetId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
@@ -501,8 +518,11 @@ export async function analyzeRugPullDrift(
     const digestChanged = prior !== undefined && prior.digest !== artifact.digest;
     const isHostManagedSkill = artifact.kind === 'skill' && artifact.managedByHost === true;
     const hasRiskEscalation = addedRiskRules.length > 0 || addedScripts.length > 0 || currentHighRules.length > 0;
+    const authorizedRemediationRefresh = isAuthorizedArtifactChange(artifact)
+      && addedRiskRules.length === 0
+      && addedScripts.length === 0;
 
-    const shouldReportDrift = prior !== undefined && (
+    const shouldReportDrift = prior !== undefined && !authorizedRemediationRefresh && (
       isHostManagedSkill
         ? (digestChanged && hasRiskEscalation) || addedScripts.length > 0
         : digestChanged || addedScripts.length > 0

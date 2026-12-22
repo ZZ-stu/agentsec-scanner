@@ -41,6 +41,7 @@ interface ThreadScanJob {
   options: ScanOptions | undefined;
   previousScan: ScanResult | undefined;
   activeTrust: TrustEntry[];
+  authorizedModifiedPaths?: string[];
 }
 
 type ThreadOutMessage =
@@ -72,6 +73,7 @@ if (!isMainThread && parentPort) {
             message.options ?? {},
             message.previousScan,
             message.activeTrust,
+            message.authorizedModifiedPaths,
           );
           port.postMessage({ type: 'result', requestId: message.requestId, result } satisfies ThreadOutMessage);
         } catch (error) {
@@ -252,16 +254,17 @@ if (!isMainThread && parentPort) {
     options: ScanOptions | undefined,
     previousScan: ScanResult | undefined,
     activeTrust: TrustEntry[],
+    authorizedModifiedPaths?: string[],
   ): Promise<ScanResult> => {
     const emit = (event: ScanProgressEvent): void =>
       send({ type: 'event', requestId, event });
     if (scanPool) {
       return scanPool.runScan(
-        { type: 'scan', requestId, target, options, previousScan, activeTrust },
+        { type: 'scan', requestId, target, options, previousScan, activeTrust, ...(authorizedModifiedPaths ? { authorizedModifiedPaths } : {}) },
         emit,
       );
     }
-    return scanTarget(target, emit, options ?? {}, previousScan, activeTrust);
+    return scanTarget(target, emit, options ?? {}, previousScan, activeTrust, authorizedModifiedPaths);
   };
 
   const handle = async (request: WorkerRequest): Promise<void> => {
@@ -366,8 +369,9 @@ if (!isMainThread && parentPort) {
         const savedOptions = stateStore.getScanOptions(plan.targetId);
         const transaction = await remediation.apply(request.planId, target);
         if (transaction.status === 'applied') {
+          const modifiedPaths = remediation.getTransactionModifiedPaths(transaction.id);
           const activeTrust = await trustStore.evaluateForTarget(target);
-          const rescan = await executeScan(request.requestId, target, savedOptions, previousScan, activeTrust);
+          const rescan = await executeScan(request.requestId, target, savedOptions, previousScan, activeTrust, modifiedPaths);
           await stateStore.saveScan(rescan);
           payload = { ...transaction, rescan } satisfies RemediationTransaction;
         } else {
@@ -381,9 +385,10 @@ if (!isMainThread && parentPort) {
         const target = requireTarget(transaction.targetId);
         const previousScan = stateStore.getLatestScanForTarget(transaction.targetId);
         const savedOptions = stateStore.getScanOptions(transaction.targetId);
+        const modifiedPaths = remediation.getTransactionModifiedPaths(request.transactionId);
         const rolledBack = await remediation.rollback(request.transactionId, target);
         const activeTrust = await trustStore.evaluateForTarget(target);
-        const rescan = await executeScan(request.requestId, target, savedOptions, previousScan, activeTrust);
+        const rescan = await executeScan(request.requestId, target, savedOptions, previousScan, activeTrust, modifiedPaths);
         await stateStore.saveScan(rescan);
         payload = { ...rolledBack, rescan } satisfies RemediationTransaction;
         break;
@@ -412,7 +417,7 @@ if (!isMainThread && parentPort) {
           });
         }
         const activeTrust = await trustStore.evaluateForTarget(target);
-        const rescan = await executeScan(request.requestId, target, savedOptions, previousScan, activeTrust);
+        const rescan = await executeScan(request.requestId, target, savedOptions, previousScan, activeTrust, [details.relativePath]);
         await stateStore.saveScan(rescan);
         payload = {
           ...rolledBack,
