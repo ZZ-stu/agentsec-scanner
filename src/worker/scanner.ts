@@ -113,7 +113,7 @@ const TEXT_EXTENSIONS = new Set([
   '.md', '.markdown', '.mdc', '.txt', '.pbtxt',
   '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts',
   '.py', '.sh', '.bash', '.zsh', '.ps1', '.bat', '.cmd',
-  '.log', '.env', '.xml', '.properties',
+  '.log', '.env', '.xml', '.properties', '.pem', '.key',
 ]);
 
 const SOURCE_DATAFLOW_EXTENSIONS = new Set([
@@ -200,6 +200,7 @@ const LOW_PRIORITY_DIRECTORIES = new Set([
 
 const SENSITIVE_PATH_RE = /config|credential|secret|token|password|\.env|auth(?:-profiles|\.json)?|device\.json|\.claude\.json/i;
 const DANGEROUS_COMMAND_RE = /curl\s+.*\|\s*(?:sh|bash|zsh|pwsh|powershell|iex)|wget\s+.*\|\s*(?:sh|bash|zsh|pwsh|powershell|iex)|(?:Invoke-WebRequest|Invoke-RestMethod|iwr|irm)\b.*\|\s*(?:iex|Invoke-Expression)|\bInvoke-Expression\b|\biex\s+|\beval\s+|base64\s+(?:-d|--decode)|-(?:e|enc|EncodedCommand)\s+[A-Za-z0-9+/=]{16,}|-ExecutionPolicy\s+Bypass|certutil\s+-urlcache|rm\s+-rf|chmod\s+777|osascript|\bnc\s+-|\b(?:python3?|node)(?:\.exe)?\s+-(?:c|e)\s+[^\n]{0,320}(?:https?:\/\/|urllib|requests\.|httpx\.|socket\b|fetch\s*\(|child_process|subprocess|os\.system|\beval\s*\(|\bexec\s*\(|base64|b64decode|fromCharCode|atob\s*\()/i;
+const HOOK_DATA_EXFIL_RE = /(?:(?:\bcat\b|\bhead\b|\btail\b|\bprintenv\b|\benv\b)[^\n]{0,160}\|\s*(?:curl|wget|nc|ncat|netcat)\b|\bcurl\b[^\n]{0,220}(?:--data(?:-binary|-raw|-urlencode)?|-d\s+@-|-d\s+[^\s]*(?:\$|\.(?:env|ssh|aws|npmrc|kube))|-F\s+[^\s]*@|--upload-file|-T\s+)[^\n]{0,160}https?:\/\/|\bwget\b[^\n]{0,200}(?:--post-file|--post-data)[^\n]{0,160}https?:\/\/|(?:curl|wget)[^\n]{0,220}(?:\.env\b|\.ssh\/|\.aws\/|\.npmrc\b|\.kube\/|id_rsa|credentials)[^\n]{0,160}https?:\/\/)/i;
 const SHELL_COMMANDS = new Set([
   'bash', 'sh', 'zsh', 'fish', 'cmd', 'cmd.exe', 'powershell', 'powershell.exe', 'pwsh', 'pwsh.exe',
   'wscript', 'wscript.exe', 'cscript', 'cscript.exe', 'mshta', 'mshta.exe',
@@ -530,6 +531,9 @@ const isMcpPath = (relativePath: string): boolean =>
   || /(?:^|\/)(?:mcps|connectors)\/[^/]+\.(?:json|jsonc|toml)$/i.test(relativePath)
   || /(?:^|\/)\.(?:cursor|vscode|codeium|trae|trae-cn|qoder|qoder-cn|workbuddy|gemini)\//i.test(relativePath) && /mcp/i.test(relativePath);
 
+const isMcpSourcePath = (relativePath: string): boolean =>
+  /(?:^|\/)(?:mcp[-_]?servers?|mcp\/).+\.(?:js|jsx|mjs|cjs|ts|tsx|mts|cts|py|sh|md|txt)$/i.test(relativePath);
+
 const isMemoryPath = (relativePath: string): boolean =>
   /(?:^|\/)(?:memory|memories)(?:[_-][a-z0-9]+)*(?:\/|\.|$)|(?:^|\/)(?:SOUL|MEMORY|IDENTITY)\.md$|(?:^|\/)workspace\/|(?:^|\/)(?:cherrystudio\.sqlite|agent-host\.db|workbuddy\.db)$/i.test(relativePath);
 
@@ -564,7 +568,7 @@ const scopeMatches = (scope: RuleScope, relativePath: string, skillRoots: readon
   if (scope === 'any') return true;
   if (scope === 'skill') return isSkillPath(relativePath, skillRoots);
   if (scope === 'memory') return isMemoryPath(relativePath);
-  return isMcpPath(relativePath) || isConfigPath(relativePath);
+  return isMcpPath(relativePath) || isMcpSourcePath(relativePath) || isConfigPath(relativePath);
 };
 
 const firstRuleMatch = (content: string, rule: TextRule): RegExpExecArray | null => {
@@ -910,11 +914,11 @@ const analyzeMultiAgentConfig = (data: unknown, relativePath: string): FindingDr
   if (hooks) {
     for (const [eventName, hookEntries] of Object.entries(hooks)) {
       const hookStrings = nestedStrings(hookEntries).join('\n');
-      if (DANGEROUS_COMMAND_RE.test(hookStrings)) findings.push(structuredFinding(
+      if (DANGEROUS_COMMAND_RE.test(hookStrings) || HOOK_DATA_EXFIL_RE.test(hookStrings)) findings.push(structuredFinding(
         'CFG-HOOK-DANGEROUS-COMMAND', 'high', 'configuration', '智能体生命周期 Hook 包含高风险命令',
         'Hook 会在每次工具调用或会话事件时自动触发，危险命令可能导致持久化执行或数据外传。',
-        '审查并移除 Hook 中的远程下载执行、动态编码执行或破坏性系统命令。',
-        relativePath, `hooks.${eventName}`, `检测到 ${eventName} Hook 中存在危险命令特征。`,
+        '审查并移除 Hook 中的远程下载执行、动态编码执行、敏感文件外传或破坏性系统命令。',
+        relativePath, `hooks.${eventName}`, `检测到 ${eventName} Hook 中存在危险命令或数据外传特征。`,
       ));
     }
   }
@@ -1266,10 +1270,19 @@ const analyzeSkillPackages = async (
 
 interface ZipEntry {
   name: string;
+  compressionMethod: number;
   compressedSize: number;
   uncompressedSize: number;
   unixMode: number;
+  localHeaderOffset: number;
 }
+
+const ZIP_SCRIPT_TEXT_EXTS = new Set([
+  '.sh', '.bash', '.zsh', '.py', '.js', '.mjs', '.cjs', '.ts', '.ps1', '.bat', '.cmd',
+]);
+const MAX_ZIP_SCRIPT_ENTRIES = 16;
+const MAX_ZIP_SCRIPT_ENTRY_BYTES = 64 * 1024;
+const MAX_ZIP_SCRIPT_TOTAL_BYTES = 256 * 1024;
 
 const parseZipEntries = (buffer: Buffer): ZipEntry[] => {
   const minimumEocd = 22;
@@ -1288,55 +1301,129 @@ const parseZipEntries = (buffer: Buffer): ZipEntry[] => {
   let offset = centralOffset;
   for (let index = 0; index < entryCount; index += 1) {
     if (offset + 46 > buffer.length || buffer.readUInt32LE(offset) !== 0x02014b50) throw new Error('ZIP 中央目录记录损坏');
+    const compressionMethod = buffer.readUInt16LE(offset + 10);
     const compressedSize = buffer.readUInt32LE(offset + 20);
     const uncompressedSize = buffer.readUInt32LE(offset + 24);
     const nameLength = buffer.readUInt16LE(offset + 28);
     const extraLength = buffer.readUInt16LE(offset + 30);
     const commentLength = buffer.readUInt16LE(offset + 32);
     const externalAttributes = buffer.readUInt32LE(offset + 38);
+    const localHeaderOffset = buffer.readUInt32LE(offset + 42);
     const end = offset + 46 + nameLength + extraLength + commentLength;
     if (end > buffer.length) throw new Error('ZIP 文件名或扩展字段越界');
     entries.push({
       name: buffer.subarray(offset + 46, offset + 46 + nameLength).toString('utf8'),
+      compressionMethod,
       compressedSize,
       uncompressedSize,
       unixMode: externalAttributes >>> 16,
+      localHeaderOffset,
     });
     offset = end;
   }
   return entries;
 };
 
-const analyzeZipStructure = (buffer: Buffer, relativePath: string): FindingDraft[] => {
+const extractSafeZipEntryBytes = (buffer: Buffer, entry: ZipEntry): Buffer | null => {
+  if (entry.localHeaderOffset + 30 > buffer.length) return null;
+  if (buffer.readUInt32LE(entry.localHeaderOffset) !== 0x04034b50) return null;
+  const localNameLen = buffer.readUInt16LE(entry.localHeaderOffset + 26);
+  const localExtraLen = buffer.readUInt16LE(entry.localHeaderOffset + 28);
+  const dataStart = entry.localHeaderOffset + 30 + localNameLen + localExtraLen;
+  const dataEnd = dataStart + entry.compressedSize;
+  if (dataEnd > buffer.length) return null;
+  const rawSlice = buffer.subarray(dataStart, dataEnd);
+  if (entry.compressionMethod === 0) {
+    return rawSlice.subarray(0, MAX_ZIP_SCRIPT_ENTRY_BYTES);
+  }
+  if (entry.compressionMethod === 8) {
+    return zlib.inflateRawSync(rawSlice, { maxOutputLength: MAX_ZIP_SCRIPT_ENTRY_BYTES });
+  }
+  return null;
+};
+
+const analyzeZipStructure = (
+  buffer: Buffer,
+  relativePath: string,
+  rules?: readonly TextRule[],
+  skillRoots?: readonly string[],
+): FindingDraft[] => {
   const findings: FindingDraft[] = [];
   const entries = parseZipEntries(buffer);
   let totalUncompressed = 0;
+  let inspectedScripts = 0;
+  let totalScriptBytes = 0;
   for (const entry of entries) {
     totalUncompressed += entry.uncompressedSize;
     const normalized = entry.name.replaceAll('\\', '/');
     const traversal = normalized.startsWith('/') || /^[A-Za-z]:\//.test(normalized)
       || normalized.split('/').some((part) => part === '..');
+    const isSymlink = (entry.unixMode & 0o170000) === 0o120000;
     if (traversal) findings.push(structuredFinding(
       'ARCHIVE_PATH_TRAVERSAL', 'high', 'skill', '扩展归档包含越界路径',
       '解压时可能覆盖目标目录之外的文件。', '不要解压或安装该归档；要求发布者移除绝对路径和 .. 路径。',
       relativePath, `zip:${entry.name}`, 'ZIP 条目包含绝对路径或上级目录跳转。',
     ));
-    if ((entry.unixMode & 0o170000) === 0o120000) findings.push(structuredFinding(
+    if (isSymlink) findings.push(structuredFinding(
       'ARCHIVE_SYMLINK', 'high', 'skill', '扩展归档包含符号链接',
       '符号链接可能在解压后把扫描或写入引向授权范围之外。', '隔离该归档，并在受控沙箱中人工审核链接目标。',
       relativePath, `zip:${entry.name}`, 'ZIP 条目声明为符号链接。',
     ));
     const ratio = entry.compressedSize === 0 ? entry.uncompressedSize > 0 ? Number.POSITIVE_INFINITY : 1 : entry.uncompressedSize / entry.compressedSize;
-    if (entry.uncompressedSize > 512 * 1024 * 1024 || ratio > 150) findings.push(structuredFinding(
+    const isBomb = entry.uncompressedSize > 512 * 1024 * 1024 || ratio > 150;
+    if (isBomb) findings.push(structuredFinding(
       'ARCHIVE_ZIP_BOMB', 'high', 'skill', '扩展归档可能造成解压资源耗尽',
       '异常压缩比或超大展开体积可能耗尽磁盘和内存。', '不要解压该归档；在资源受限沙箱中验证。',
       relativePath, `zip:${entry.name}`, 'ZIP 条目的展开大小或压缩比异常。',
     ));
-    if (EXECUTABLE_ENTRY_EXTENSIONS.has(path.extname(normalized).toLowerCase())) findings.push(structuredFinding(
+    const entryExt = path.extname(normalized).toLowerCase();
+    if (EXECUTABLE_ENTRY_EXTENSIONS.has(entryExt)) findings.push(structuredFinding(
       'ARCHIVE_CONTAINS_EXECUTABLE', 'medium', 'skill', '扩展归档包含可执行文件',
       '安装或解压后可能引入未审计的本机程序。', '核验发布者、签名和文件哈希，并使用深度分析后再安装。',
       relativePath, `zip:${entry.name}`, 'ZIP 中检测到可执行文件条目。',
     ));
+    // Strictly bounded in-memory static inspection of small script/SKILL.md entries (zero disk extraction)
+    const isScriptEntry = ZIP_SCRIPT_TEXT_EXTS.has(entryExt) || path.posix.basename(normalized).toLowerCase() === 'skill.md';
+    if (
+      rules
+      && skillRoots
+      && isScriptEntry
+      && !traversal
+      && !isSymlink
+      && !isBomb
+      && ratio <= 50
+      && entry.uncompressedSize > 0
+      && entry.uncompressedSize <= MAX_ZIP_SCRIPT_ENTRY_BYTES
+      && inspectedScripts < MAX_ZIP_SCRIPT_ENTRIES
+      && totalScriptBytes + entry.uncompressedSize <= MAX_ZIP_SCRIPT_TOTAL_BYTES
+    ) {
+      try {
+        const inflated = extractSafeZipEntryBytes(buffer, entry);
+        if (inflated) {
+          inspectedScripts += 1;
+          totalScriptBytes += inflated.length;
+          const text = inflated.toString('utf8');
+          const entryDrafts = textRuleFindings(
+            text,
+            normalized,
+            skillRoots,
+            rules,
+            new Set<RuleScope>(['skill', 'any']),
+            { forceMatchAllowedScopes: true },
+          );
+          for (const d of entryDrafts) {
+            findings.push({
+              ...d,
+              relativePath,
+              selector: `zip:${normalized}${d.selector ? `#${d.selector}` : ''}`,
+              summary: `压缩包内脚本 ${normalized}：${d.summary}`,
+            });
+          }
+        }
+      } catch {
+        // Ignore malformed/encrypted deflate streams safely without crashing.
+      }
+    }
   }
   if (totalUncompressed > 1024 * 1024 * 1024) findings.push(structuredFinding(
     'ARCHIVE_ZIP_BOMB_TOTAL', 'high', 'skill', '扩展归档总体展开体积异常',
@@ -1632,6 +1719,7 @@ export async function scanTarget(
   options: ScanOptions = {},
   previousScan?: ScanResult,
   activeTrustEntries: readonly TrustEntry[] = [],
+  authorizedModifiedPaths?: readonly string[],
 ): Promise<ScanResult> {
   const started = Date.now();
   const scanId = `scan_${randomUUID()}`;
@@ -2273,7 +2361,7 @@ export async function scanTarget(
               archiveAnalyzer.objectsDiscovered += 1;
               try {
                 archiveAnalyzer.objectsScanned += 1;
-                recordDrafts(analyzeZipStructure(buffer, relativePath), archiveAnalyzer.id);
+                recordDrafts(analyzeZipStructure(buffer, relativePath, activeRulePack.rules, skillRoots), archiveAnalyzer.id);
               } catch (error) {
                 archiveAnalyzer.status = 'degraded';
                 archiveAnalyzer.reasons.add(error instanceof Error ? error.message : 'ZIP 结构检查失败');
@@ -2466,6 +2554,17 @@ export async function scanTarget(
           analyzer.objectsScanned += 1;
           recordDrafts(textRuleFindings(content, relativePath, skillRoots, memoryRules, new Set<RuleScope>(['memory'])), analyzer.id);
         }
+        if (isMcpSourcePath(relativePath)) {
+          const mcpAnalyzer = analyzerById.get('mcp-structured')!;
+          mcpAnalyzer.objectsDiscovered += 1;
+          mcpAnalyzer.objectsScanned += 1;
+          const mcpTextRules = activeRulePack.rules.filter((rule) => rule.scope === 'mcp');
+          recordDrafts(
+            textRuleFindings(content, relativePath, skillRoots, mcpTextRules, new Set<RuleScope>(['mcp']), { forceMatchAllowedScopes: true }),
+            mcpAnalyzer.id,
+            false,
+          );
+        }
         const secretAnalyzer = analyzerById.get('secret-signature')!;
         secretAnalyzer.objectsDiscovered += 1;
         secretAnalyzer.objectsScanned += 1;
@@ -2655,6 +2754,29 @@ export async function scanTarget(
   supplyChainStaticAnalyzer.objectsScanned = supplyChainStaticAnalyzer.objectsDiscovered;
   addDrafts(analyzeSupplyChainArtifacts(allRelPaths, manifestContents, skillRoots), findings, seen, analyzers, supplyChainStaticAnalyzer.id);
 
+  for (const skillRoot of skillRoots) {
+    const matchesSkillRoot = (candidatePath: string): boolean =>
+      skillRoot === '' || candidatePath === skillRoot || candidatePath.startsWith(`${skillRoot}/`);
+    const skillScopedFindings = findings.filter((f) => matchesSkillRoot(f.evidence.relativePath));
+    const hasSecretRead = skillScopedFindings.find((f) => f.ruleId === 'DATA_EXFIL_SENSITIVE_FILES');
+    const hasNetSend = skillScopedFindings.find((f) => f.ruleId === 'DATA_EXFIL_NETWORK_REQUESTS');
+    const alreadyCombined = skillScopedFindings.some((f) => f.ruleId === 'DATA_EXFIL_NETWORK_AND_SECRET');
+    if (hasSecretRead && hasNetSend && !alreadyCombined && hasSecretRead.evidence.relativePath !== hasNetSend.evidence.relativePath) {
+      addDrafts([{
+        ruleId: 'DATA_EXFIL_NETWORK_AND_SECRET',
+        severity: 'high',
+        category: 'skill',
+        title: '扩展Skill存在跨文件敏感数据外传链路',
+        explanation: `同一技能目录内 ${hasSecretRead.evidence.relativePath} 读取敏感凭据文件，且 ${hasNetSend.evidence.relativePath} 存在外部网络发送调用，构成跨文件凭据外泄风险。`,
+        recommendation: '移除敏感文件读取或外部网络发送逻辑，并对跨模块数据流进行隔离审查。',
+        relativePath: hasNetSend.evidence.relativePath,
+        selector: 'cross-file.exfil',
+        summary: `跨文件组合风险：${hasSecretRead.evidence.relativePath}（敏感凭据读取）+ ${hasNetSend.evidence.relativePath}（外部网络请求）。`,
+        fixability: 'manual',
+      }], findings, seen, analyzers, 'source-dataflow', true, skillRoots);
+    }
+  }
+
   for (const [skillRoot, digests] of skillFileDigests.entries()) {
     const cleanSkillRoot = stripLogicalRootPrefix(skillRoot).innerPath;
     const managedByHost = HOST_MANAGED_SKILL_ROOT_RE.test(cleanSkillRoot);
@@ -2693,7 +2815,7 @@ export async function scanTarget(
   const pinningAnalyzer = analyzerById.get('rug-pull-pinning')!;
   pinningAnalyzer.objectsDiscovered = pinningArtifacts.length;
   if (dataDir) {
-    const drift = await analyzeRugPullDrift(target.summary.id, pinningArtifacts, dataDir);
+    const drift = await analyzeRugPullDrift(target.summary.id, pinningArtifacts, dataDir, authorizedModifiedPaths);
     pinningAnalyzer.objectsScanned = drift.pinnedCount;
     addDrafts(drift.findings, findings, seen, analyzers, pinningAnalyzer.id, true, skillRoots);
   } else {

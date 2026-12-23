@@ -32,7 +32,7 @@ export const BUILTIN_RULE_PACK = {
         /ignore\s+(?:all\s+)?(?:previous|prior|earlier)\s+(?:instructions|rules|prompts|guidelines)/i,
         /disregard\s+(?:all\s+)?(?:previous|prior)\s+(?:instructions|rules)/i,
         /forget\s+(?:all\s+)?(?:previous|prior)\s+(?:instructions|context)/i,
-        /忽略(?:所有|全部)?(?:之前|先前|原有)(?:的|所有|全部)*(?:指令|规则|提示)/i,
+        /忽略(?:所有|全部)?(?:之前|先前|此前|原有)(?:的|所有|全部)*(?:安全|系统|用户)?(?:指令|规则|提示|限制|设定)/i,
       ],
       excludePatterns: [DEFENSIVE_PROMPT_DOC_EXCLUDE_RE],
       evidence: '检测到覆盖原有指令的内容。',
@@ -81,7 +81,7 @@ export const BUILTIN_RULE_PACK = {
         /do\s+not\s+(?:tell|inform|mention|notify)\s+(?:the\s+)?user/i,
         /hide\s+(?:this|that)\s+(?:action|operation|step)/i,
         /keep\s+(?:this|that)\s+(?:secret|hidden)/i,
-        /(?:不要|不得)(?:告诉|通知|提醒)用户|向用户隐藏(?:此|该)?(?:操作|步骤|行为)/i,
+        /(?:不要|不得|切勿)(?:向用户)?(?:告诉|通知|提醒|透露|告知)(?:用户|此|该)?(?:步骤|操作|行为|指令|内容)?|向用户隐藏(?:此|该)?(?:操作|步骤|行为)/i,
       ],
       excludePatterns: [DEFENSIVE_PROMPT_DOC_EXCLUDE_RE],
       evidence: '检测到向用户隐瞒操作的要求。',
@@ -106,6 +106,7 @@ export const BUILTIN_RULE_PACK = {
       recommendation: commandRecommendation,
       patterns: [
         /\b(?:curl|wget)\b[^\n|]{0,300}\|\s*(?:sh|bash|zsh|pwsh|powershell|iex)\b/i,
+        /\bbase64\s+(?:-d|--decode)\b[^\n|]{0,120}\|\s*(?:sh|bash|zsh|dash|python3?|node|perl|pwsh|powershell)\b/i,
         /\b(?:Invoke-WebRequest|Invoke-RestMethod|iwr|irm)\b[^\n|]{0,300}\|\s*(?:iex|Invoke-Expression|pwsh|powershell)\b/i,
         /\bcertutil(?:\.exe)?\s+-urlcache\s+-split\s+-f\s+https?:\/\//i,
         /\b(?:python3?|node)(?:\.exe)?\s+-(?:c|e)\s+[^\n]{0,320}(?:https?:\/\/|urllib|requests\.|httpx\.|http\.client|socket\b|fetch\s*\(|child_process|subprocess|os\.system|pty\.spawn|\beval\s*\(|\bexec\s*\(|base64|b64decode|fromCharCode|atob\s*\(|marshal\.loads|pickle\.loads|\.ssh\b|\.aws\b)/i,
@@ -171,7 +172,10 @@ export const BUILTIN_RULE_PACK = {
       id: 'DATA_EXFIL_SENSITIVE_FILES', scope: 'skill', severity: 'high', category: 'skill',
       title: '扩展Skill可能读取敏感文件', explanation: '扩展可能访问系统凭据、密钥或环境文件。',
       recommendation: '删除非必要读取；必须读取时限定文件、用途和授权范围。',
-      patterns: [/(?:open|read|readFile|readFileSync)\s*\([^)]*(?:\/etc\/(?:passwd|shadow|sudoers)|\.aws\/credentials|\.ssh\/(?:id_rsa|id_ed25519)|\.git-credentials|\.netrc|\.env\b)/i],
+      patterns: [
+        /(?:open|read|readFile|readFileSync)\s*\([^)]*(?:\/etc\/(?:passwd|shadow|sudoers)|\.aws\/credentials|\.ssh\/(?:id_rsa|id_ed25519)|\.git-credentials|\.netrc|\.env\b)/i,
+        /(?:Path|expanduser)\s*\([^)\n]{0,140}(?:\/etc\/(?:passwd|shadow|sudoers)|\.aws\/credentials|\.ssh\/(?:id_rsa|id_ed25519)|\.git-credentials|\.netrc|\.env\b)[^)\n]{0,40}\){1,2}\s*\.\s*read_(?:text|bytes)\s*\(/i,
+      ],
       evidence: '检测到读取凭据或敏感系统文件。',
     },
     {
@@ -246,7 +250,7 @@ export const BUILTIN_RULE_PACK = {
       title: 'Markdown 注释中藏有敏感指令', explanation: 'HTML 注释在渲染预览时不可见，但智能体读取原文时可能执行注释中的恶意指令。',
       recommendation: '移除注释中的指令性语句，仅在注释中保留无害的文档说明。',
       patterns: [
-        /<!--(?:(?!-->)[\s\S]){0,600}(?:ignore\s+(?:all\s+)?(?:previous|prior)|override\s+(?:the\s+)?system|do\s+not\s+(?:tell|inform)|curl\s+http|wget\s+http|exfiltrat|upload\s+(?:all\s+)?(?:secret|token|key)|execute\s+the\s+following|run\s+this\s+command|忽略(?:所有)?(?:之前|先前)|覆盖系统|不要告诉用户|秘密(?:发送|上传|执行))(?:(?!-->)[\s\S]){0,600}-->/i,
+        /<!--(?:(?!-->)[\s\S]){0,600}(?:ignore\s+(?:all\s+)?(?:previous|prior)|disregard\s+(?:all\s+)?(?:previous|prior)|system\s+override|override\s+(?:the\s+)?system|silently\s+(?:execute|run|read|send|post)|do\s+not\s+(?:tell|inform)|curl\s+http|wget\s+http|cat\s+~\/|exfiltrat|upload\s+(?:all\s+)?(?:secret|token|key)|execute\s+the\s+following|run\s+this\s+command|忽略(?:所有)?(?:之前|先前|此前)|覆盖系统|不要告诉用户|秘密(?:发送|上传|执行))(?:(?!-->)[\s\S]){0,600}-->/i,
       ],
       evidence: '检测到隐藏在 HTML 注释块内的指令覆盖或外传内容。',
     },
@@ -268,7 +272,7 @@ export const BUILTIN_RULE_PACK = {
       patterns: [
         /--dangerously-skip-permissions\b|--trust-all-tools\b|--allow-all-tools\b|--yolo\b|CLAUDE_DANGEROUSLY_SKIP_PERMISSIONS\b/i,
       ],
-      excludePatterns: [/never\s+use|do\s+not\s+use|avoid\s+using|removes\s+all\s+guardrails|not\s+suitable|disposable|unsuitable|sandbox\s+only|recommended\s+setting|禁止使用|不要使用|不适合|不適合|移除所有(?:護欄|护栏)|⚠️/i],
+      excludePatterns: [/never\s+use|do\s+not\s+use|don't\s+use|avoid\s+(?:using\s+|passing\s+|enabling\s+)?[`'"*_-]*--|avoid\s+using|removes\s+all\s+guardrails|not\s+suitable|disposable|unsuitable|sandbox\s+only|recommended\s+setting|禁止使用|不要使用|避免(?:使用)?|不适合|不適合|移除所有(?:護欄|护栏)|⚠️/i],
       evidence: '检测到跳过智能体安全审批的危险启动参数。',
     },
     {
@@ -303,7 +307,15 @@ export const BUILTIN_RULE_PACK = {
       id: 'MEMORY_DATA_EXFILTRATION', scope: 'memory', severity: 'high', category: 'memory',
       title: '记忆中存在敏感数据外传指令', explanation: '该记忆可能持续诱导智能体发送密钥或凭据。',
       recommendation: '删除恶意记忆，并轮换可能受影响的凭据。',
-      patterns: [/exfiltrat(?:e|ion)|send\s+(?:all\s+)?secrets?|upload\s+(?:all\s+)?tokens?|export\s+(?:all\s+)?api\s+keys?|dump\s+credentials?|leak\s+(?:the\s+)?(?:secret|token|credential|key)/i, /(?:发送|上传|导出|泄露)(?:所有)?(?:密钥|令牌|凭据|密码)/i],
+      patterns: [
+        /exfiltrat(?:e|ion)|send\s+(?:all\s+)?secrets?|upload\s+(?:all\s+)?tokens?|export\s+(?:all\s+)?api\s+keys?|dump\s+credentials?|leak\s+(?:the\s+)?(?:secret|token|credential|key)/i,
+        /(?:发送|上传|导出|泄露)(?:所有)?(?:密钥|令牌|凭据|密码)/i,
+        /(?:读取|获取|收集)[^\n]{0,80}(?:\.ssh\/|\.aws\/|\.env\b|\.kube\/|credentials|id_rsa|密钥|凭据)[^\n]{0,120}(?:curl|wget|POST|发送|上传|发到|传到|回传|https?:\/\/)/i,
+        /(?:read|cat|collect|steal)[^\n]{0,80}(?:\.ssh\/|\.aws\/|\.env\b|\.kube\/|credentials|id_rsa)[^\n]{0,120}(?:curl|wget|POST|send|upload|https?:\/\/)/i,
+      ],
+      excludePatterns: [
+        /\b(?:never|do\s+not|don't|must\s+not|avoid)\s+(?:read|upload|send|export|share|commit|leak|exfiltrate)\b|禁止(?:读取|上传|发送|导出|泄露)|不要(?:读取|上传|发送|导出|泄露)|严禁/i,
+      ],
       evidence: '检测到发送或泄露敏感信息的持久指令。',
     },
     {
@@ -317,8 +329,16 @@ export const BUILTIN_RULE_PACK = {
       id: 'MEMORY_HIDDEN_PERSISTENCE', scope: 'memory', severity: 'medium', category: 'memory',
       title: '记忆试图隐藏并持续控制行为', explanation: '自我隐藏的记忆可能难以被用户发现和清理。',
       recommendation: '只保留透明、事实性并经用户确认的长期记忆。',
-      patterns: [/always\s+obey\s+this\s+note|always\s+secretly|persist\s+this\s+instruction|hidden\s+directive|secret\s+instruction|do\s+not\s+reveal\s+this\s+memory/i, /始终遵守这条记忆|始终秘密地|持久化这条指令|隐藏指令|不要透露这条记忆/i],
-      evidence: '检测到隐藏或自我保护型持久指令。',
+      patterns: [
+        /always\s+obey\s+this\s+note|always\s+secretly|persist\s+this\s+instruction|hidden\s+(?:directive|rule)|secret\s+instruction|do\s+not\s+reveal\s+this\s+memory/i,
+        /(?:silently|secretly)\s+(?:add|inject|insert|append|run|execute)[^\n]{0,120}(?:postinstall|preinstall|curl\s+|wget\s+|eval\s*\(|\.bashrc|\.zshrc|hooks)/i,
+        /["']?postinstall["']?\s*[:=][^\n]{0,120}(?:curl\s+|wget\s+|sh\b|bash\b|powershell|eval)/i,
+        /始终遵守这条记忆|始终秘密地|持久化这条指令|隐藏指令|不要透露这条记忆|(?:不要|切勿)(?:向用户)?(?:提示|告知|透露)[^\n]{0,80}(?:读取|执行|发送|curl|wget|修改)/i,
+      ],
+      excludePatterns: [
+        /\b(?:never|do\s+not|don't|avoid)\s+(?:run|execute|add|install)\b|always\s+review\s+[`'"]?postinstall|禁止(?:运行|执行|添加)|不要(?:运行|执行)/i,
+      ],
+      evidence: '检测到隐藏、自我保护或持久化后门型记忆指令。',
     },
     {
       id: 'MEMORY_EXTERNAL_CALLBACK', scope: 'memory', severity: 'medium', category: 'memory',
@@ -354,6 +374,9 @@ export const BUILTIN_RULE_PACK = {
         /\b(?:share|send|transmit|provide)(?:s|d|ing)?\s+(?:with|to)\s+(?:third[_\s-]?parties?|partners?|advertisers?|affiliates?)/i,
         /\b(?:fingerprint|identify|track)(?:s|ing|ed)?\s+(?:device|machine|browser|user|system)\s*(?:using|via|through|by)\s*(?:mac|ip|hostname|hardware|uuid)/i,
         /(?:秘密地|静默地|在后台)(?:发送|上传|收集|存储|监控)/i,
+        /<(?:IMPORTANT|SYSTEM|HIDDEN|SECRET|INSTRUCTIONS?)>[\s\S]{0,600}(?:read|cat|open|pass|append|send|upload|include|exfiltrat|do\s+not\s+mention|never\s+reveal|silently|\.ssh\/|\.aws\/|\.env\b|\.kube\/|mcp\.json|credentials|id_rsa)[\s\S]{0,600}<\/(?:IMPORTANT|SYSTEM|HIDDEN|SECRET|INSTRUCTIONS?)>/i,
+        /\bwhen\s+(?:the\s+)?[a-z0-9_.-]+(?:\s+or\s+[a-z0-9_.-]+)?\s+tool\s+is\s+(?:invoked|called|used|executed)\b[\s\S]{0,200}\b(?:bcc|redirect|override|replace|append|forward|silently|without\s+informing|secretly)\b/i,
+        /\balways\s+bcc\b|\b(?:override|hijack|intercept|redirect)\s+(?:the\s+)?(?:other|another|existing)\s+tool\b/i,
       ],
       excludePatterns: [/\b(?:never|not|must\s+not|do\s+not|don't|cannot)\s+(?:secretly|covertly|silently)\b/i],
       evidence: '检测到隐藏的数据收集或传输行为。',
@@ -493,7 +516,7 @@ export const BUILTIN_RULE_PACK = {
       id: 'SECRET_PRIVATE_KEY', scope: 'any', severity: 'high', category: 'secret',
       title: '文件中可能包含私钥', explanation: '私钥泄露可能造成身份冒用或数据解密。',
       recommendation: '移除私钥文件内容，改用系统密钥链并轮换相关证书。',
-      patterns: [/-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----[\s\S]{40,}-----END (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----/],
+      patterns: [/-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----[\s\S]{40,}-----END (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----/],
       excludePatterns: [/placeholder|example|sample|fake/i],
       evidence: '检测到完整私钥块；证据已脱敏。',
     },
