@@ -123,21 +123,21 @@ flowchart LR
 
 | 资产类型 | `discovery.ts` 自动探测 | `asset-discovery/` (v2) 自选目录识别 | 主扫描器静态检测 | 可逆修复 / 隔离 | 当前明确盲区与下阶段建议 |
 | :--- | :---: | :---: | :---: | :---: | :--- |
-| 宿主与运行配置 (`configuration`) | 38+ 宿主 | 17 类高频宿主 | ✅ JSON/JSONC/TOML | ✅ 保格式补丁 + 备份回滚 | **Windows ACL 权限检查仍为平台降级**，需补只读 ACL 审计 |
-| 生命周期钩子 (`hook`) | ✅ 随配置纳入 | ✅ `settings` 内嵌 + `hooks.json` | ✅ 危险命令与注入检查 | ✅ `remove-dangerous-hook` | 尚未在 `AssetInventory` 中独立展示 Hook 清单卡片 |
-| MCP 服务 (`mcp`) | ✅ 全形态兼容 | ✅ `mcpServers`/`servers`/`context_servers`/`mcp` | ✅ 静态规则 + 运行态对账 | ✅ 停用 / 补超时 / 密钥脱敏 | 远程 SSE/HTTP MCP 工具描述动态变更依赖运行态快照 |
+| 宿主与运行配置 (`configuration`) | 38+ 宿主 | 17 类高频宿主 | ✅ JSON/JSONC/TOML + Windows 只读 ACL (`icacls`) | ✅ 保格式补丁 + 备份回滚（Windows ACL 自动收敛待补） | Windows 已补齐只读 ACL 静态审计，自动改权修复仍为人工收敛指引 |
+| 生命周期钩子 (`hook`) | ✅ 随配置纳入 | ✅ `settings` 内嵌 + `hooks.json` | ✅ 危险命令、注入与数据外传检查 | ✅ `remove-dangerous-hook` | 尚未在 `AssetInventory` 中独立展示 Hook 清单卡片 |
+| MCP 服务 (`mcp`) | ✅ 全形态兼容 | ✅ `mcpServers`/`servers`/`context_servers`/`mcp` | ✅ 静态规则、本地源码投毒 + 运行态对账 | ✅ 停用 / 补超时 / 密钥脱敏（修复后自动同步基线） | 远程 SSE/HTTP MCP 工具描述动态变更依赖运行态快照 |
 | 子代理 (`subagent`) | ✅ 随目录纳入 | ✅ `agents/*.md` + 结构化配置 | ✅ 权限继承与越权检查 | ⚠️ 手动处理 | 缺少一键收敛子代理 `permissionMode` 的安全配方 |
 | 提示词指令 (`instruction`) | ✅ 随目录纳入 | ✅ 含 Copilot/Windsurf/Cline/Roo/Kiro 等 | ✅ 提示注入 + Unicode + ONNX | ✅ 清除隐写字符 | 尚未在 `AssetInventory` 台账中汇总指令文件清单 |
 | Skill 技能 (`skill`) | ✅ 含 `.agents` | ✅ `SKILL.md` Frontmatter 校验 | ✅ AST + 污点 + LP1–LP4 + Rug-Pull | ✅ 隔离整个技能目录 | PowerShell / `.bat` 脚本尚未纳入 Tree-sitter AST |
 | 插件清单 (`plugin`) | ✅ 扩展台账 | ✅ `installed_plugins` / `plugin.json` | ⚠️ 源码扫描默认关闭（按需开启） | ⚠️ 需人工核验 | 可结合 AI-BOM 建议在客户端引导按需开启扩展扫描 |
-| 本地记忆 (`memory`) | ✅ 随目录纳入 | ✅ 文本与 SQLite 零读取元数据 | ✅ 文本 + `node:sqlite` 只读 | ⚠️ 手动处理 | 尚未在 `AssetInventory` 台账中独立统计记忆库规模 |
+| 本地记忆 (`memory`) | ✅ 随目录纳入 | ✅ 文本与 SQLite 零读取元数据 | ✅ `MEMORY.md` 文本（含否定语境降噪）+ `node:sqlite` 只读 | ⚠️ 手动处理 | 尚未在 `AssetInventory` 台账中独立统计记忆库规模 |
 | 依赖清单 (`dependency-manifest`) | ✅ 随目录纳入 | ✅ npm / Python 清单 | ⚠️ OSV CVE 默认关闭（按需开启） | ⚠️ 手动升级 | AI-BOM 已在检测到清单时自动给出 `enableOsvSupplyChain` 建议 |
-| 归档与入口 (`archive` / `entry`) | ✅ 随目录纳入 | ✅ 零解包/零执行文件名线索 | ✅ ZIP/TAR/TGZ + 魔数 + 7z/RAR | ✅ 隔离可疑文件 | 加密归档仅能告警不可检视内部脚本 |
+| 归档与入口 (`archive` / `entry`) | ✅ 随目录纳入 | ✅ 零解包/零执行文件名线索 | ✅ ZIP/TAR/TGZ + 有界内存 ZIP 脚本审查 + 魔数 + 7z/RAR | ✅ 隔离可疑文件 | 加密归档仅能告警不可检视内部脚本 |
 
 ---
 
 ## 六、后续演进路线（低冲突增量规划）
 
 1. **阶段 1（已完成）**：建立 3 层 12 类静态资产模型、升级 `asset-discovery` v2 覆盖 17 类高频宿主与 Hook/Subagent/Plugin 识别、产出 `asset-profile.ts` AI-BOM 暴露面画像与扫描策略建议。
-2. **阶段 2（后端能力补短板）**：补齐 **Windows ACL 权限静态检查** 与 **PowerShell/Batch 脚本反混淆检查**，消除 Windows 桌面端核心引擎降级项。
+2. **阶段 2（后端能力补短板 · 部分已完成）**：已完成 **Windows 只读 ACL 权限静态检查**（`src/worker/windows-acl.ts`）与 **有界零落盘 ZIP 内存脚本审查 / Hook 外传 / 本地 MCP 源码投毒检查**；后续继续补齐 **PowerShell/Batch 脚本反混淆检查** 与 Windows ACL 安全收敛引导。
 3. **阶段 3（台账与客户端展示联动）**：将 `asset-profile.ts` 产出的 AI-BOM 暴露面摘要与 `AssetInventory`（补全 Hook/指令/记忆资产卡片）通过只读 IPC 暴露给客户端，在首页态势盘与报告页提供“资产清册视图”与一键按建议开启增强扫描。

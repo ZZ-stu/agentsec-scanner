@@ -3,6 +3,32 @@
 All notable changes to **AgentSec Scanner** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) and [Semantic Versioning](https://semver.org/lang/zh-CN/).
 
+## [Unreleased]
+
+### Added
+- **资产发现引擎 v2 与 AI-BOM 暴露面画像（PR #5）**：
+  - 升级 `src/worker/asset-discovery/` 覆盖 17 类高频宿主与 12 类静态核心资产（新增 `hook` / `subagent` / `plugin` 识别），新增 `asset-profile.ts` 自动生成 AI-BOM 暴露面摘要与扫描策略建议。
+  - 新增 `.gitattributes` 统一跨平台文本换行符规范与 `docs/static-scan-asset-blueprint.md` 静态扫描资产蓝图。
+- **Windows 只读 ACL 权限静态审计与预览脱敏加固（PR #6）**：
+  - 新增 `src/worker/windows-acl.ts`，通过 `icacls.exe` 静态检测 Windows 环境下敏感配置文件被 `Everyone` / `Users` / `Authenticated Users` 宽泛写入或完全控制的风险（`filesystem-permissions` 在 Windows 下实现只读完成态）。
+  - 加固 `src/worker/finding-inspector.ts` 原文预览脱敏逻辑，自动识别并打码长 JWT/JWE 令牌与多行 PEM 私钥块。
+- **评测驱动的静态检测、修复闭环与打包自包含交付（PR #9）**：
+  - 构建脚本 `scripts/build-worker-and-plugin.mjs` 自动将目标平台 `onnxruntime-node` 与 `onnxruntime-common` 打包进 `dist-worker/node_modules/`，消除独立分发包在干净目标机上缺少本地 ONNX 运行时的环境依赖。
+  - 新增 Hook 数据外传命令检测、`MEMORY.md` 持久化记忆投毒规则（内置防御性否定语境降噪）、`.pem`/`.key` 明文私钥文件扫描、JavaScript `new Function(...)` AST 动态执行识别、本地 MCP 启动脚本源码投毒扫描、零落盘有界内存 ZIP 内部脚本审查，以及跨文件 Python 凭据外传关联追踪。
+  - 用户授权执行可逆修复后自动刷新对应文件的 Rug-Pull 信任基线，避免合法修复触发二次基线漂移误报；自动化测试套件扩充至 **29 个测试文件 / 163 项用例通过**。
+
+### Changed
+- **主界面、研判台与历史页视觉交互全面精修（PR #8）**：
+  - `AgentDiscoveryView.vue` 升级为自适应四态态势横幅、高危评分封顶提示、情景化主按钮（CTA）与可点击 KPI 卡片；
+  - `ResultsView.vue` 强化操作优先修复引导条与高对比度语义色，同步优化 `HistoryView.vue`、`StatusRail.vue` 与 `styles.css` 层次细节。
+- **隐私承诺卡片重构与强特征实例识别**：
+  - 将设置页「关于与引擎自检」中的开源致谢卡片替换为「隐私与本地安全承诺」三支柱说明，精简引擎自检专业术语；在 `discovery.ts` 中纳入 `hook` / `subagent` 信号提升自定义智能体识别准确度。
+- **宿主内置更新与插件二进制降噪（PR #7）**：
+  - 宿主官方内置 Skill 升级静默刷新 Rug-Pull 基线，宿主插件目录内的本机可执行文件降级为不扣分的「能力提示」提醒，并将界面筛选标签「联网提示」更名为「能力提示」。
+
+### Fixed
+- 修复 OpenClaw 部分合法配置及脚本场景下的误报问题，持续保持 33 项检测基准 **100.0% Precision / 100.0% Recall / 0.0% FPR**。
+
 ## [0.5.0] - 2026-12-16
 
 ### Added
