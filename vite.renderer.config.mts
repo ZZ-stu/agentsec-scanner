@@ -12,7 +12,9 @@ export default defineConfig(({ command }) => ({
       name: 'agentsec-csp',
       transformIndexHtml: (html) => html.replace(
         '__AGENTSEC_CONNECT_SRC__',
-        command === 'serve' ? "connect-src 'self' ws://127.0.0.1:5173" : "connect-src 'self'",
+        command === 'serve'
+          ? "connect-src 'self' ws://127.0.0.1:5173 ws://localhost:5173 http://127.0.0.1:5173 http://localhost:5173"
+          : "connect-src 'self'",
       ),
     },
   ],

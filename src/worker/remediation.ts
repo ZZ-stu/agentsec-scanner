@@ -29,6 +29,7 @@ import {
   collectRelatedFindingsForPreview,
   computeFilePatch,
   extractMcpServerNameFromSelector,
+  extractSubAgentNameFromSelector,
   locateMcpServerObject,
   RECIPE_METADATA,
 } from './remediation-recipes';
@@ -144,6 +145,7 @@ const FILE_PATCH_RECIPES = new Set<RemediationRecipeId>([
   'disable-mcp-server',
   'harden-json-config',
   'harden-toml-config',
+  'harden-subagent-permissions',
   'remove-dangerous-hook',
 ]);
 
@@ -481,6 +483,9 @@ export class RemediationStore {
         dedupeKey = `${recipeId}:${finding.evidence.relativePath}`;
       } else if (recipeId === 'disable-mcp-server' || recipeId === 'redact-mcp-secrets') {
         dedupeKey = `${recipeId}:${finding.evidence.relativePath}:${serverName ?? finding.id}`;
+      } else if (recipeId === 'harden-subagent-permissions') {
+        const subAgentName = extractSubAgentNameFromSelector(finding.evidence.selector);
+        dedupeKey = `${recipeId}:${finding.evidence.relativePath}:${subAgentName ?? ''}`;
       } else if (recipeId === 'quarantine-skill') {
         try {
           const resolved = await resolveSkillQuarantineDir(target, finding.evidence.relativePath);
@@ -596,11 +601,14 @@ export class RemediationStore {
       if (insideQuarantinedSkill) continue;
 
       const serverName = extractMcpServerNameFromSelector(finding.evidence.selector);
+      const subAgentName = extractSubAgentNameFromSelector(finding.evidence.selector);
       const key = recipeId === 'strip-unicode-poisoning' || recipeId === 'tighten-file-permissions'
         ? `${recipeId}:${finding.evidence.relativePath}`
         : recipeId === 'disable-mcp-server' || recipeId === 'redact-mcp-secrets'
           ? `${recipeId}:${finding.evidence.relativePath}:${serverName ?? finding.id}`
-          : `${recipeId}:${finding.evidence.relativePath}:${finding.ruleId}:${finding.evidence.selector ?? ''}`;
+          : recipeId === 'harden-subagent-permissions'
+            ? `${recipeId}:${finding.evidence.relativePath}:${subAgentName ?? ''}`
+            : `${recipeId}:${finding.evidence.relativePath}:${finding.ruleId}:${finding.evidence.selector ?? ''}`;
       if (seenKeys.has(key)) continue;
       seenKeys.add(key);
 
@@ -754,10 +762,15 @@ export class RemediationStore {
             summaryLabels.push(`已为 MCP 服务 ${serverName} 补全超时`);
           } else if (recipeId === 'redact-mcp-secrets' && serverName) {
             summaryLabels.push(`已将 MCP 服务 ${serverName} 明文凭据替换为环境变量引用`);
+          } else if (recipeId === 'redact-mcp-secrets') {
+            summaryLabels.push(`已将 ${item.relativePath} 明文凭据替换为环境变量引用`);
           } else if (recipeId === 'strip-unicode-poisoning') {
             summaryLabels.push(`已清除 ${item.relativePath} 隐写字符`);
           } else if (recipeId === 'remove-dangerous-hook') {
             summaryLabels.push(`已移除 ${item.relativePath} 危险 Hook`);
+          } else if (recipeId === 'harden-subagent-permissions') {
+            const subAgentName = extractSubAgentNameFromSelector(item.selector);
+            summaryLabels.push(subAgentName ? `已收敛子代理权限：${subAgentName}` : `已收敛子代理权限 ${item.relativePath}`);
           } else {
             summaryLabels.push(`已加固 ${item.relativePath}`);
           }

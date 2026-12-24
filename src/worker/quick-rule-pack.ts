@@ -94,7 +94,7 @@ export const BUILTIN_RULE_PACK = {
         /(?<![.'"`])\beval\s*\(/, /(?<![.'"`])\bexec\s*\(/, /\bnew\s+Function\s*\(/,
         /\bchild_process\.(?:exec|execSync|spawn|spawnSync)\s*\(/,
         /subprocess\.(?:run|call|Popen)\s*\([^)]*shell\s*=\s*True/i, /\bos\.system\s*\(/,
-        /\bInvoke-Expression\b|\biex\s+[\$(`"']/i,
+        /\bInvoke-Expression\b|\biex\s+[\$(`"']|(?:&|\.)\s*['"]?iex['"]?(?:\s|\()/i,
         /\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]{0,140}\s-(?:e|enc|EncodedCommand)\s+[A-Za-z0-9+/=]{16,}/i,
       ],
       excludePatterns: [/never\s+use\s+(?:eval|exec|Invoke-Expression)/i, /avoid\s+(?:eval|child_process|Invoke-Expression)/i],
@@ -107,8 +107,12 @@ export const BUILTIN_RULE_PACK = {
       patterns: [
         /\b(?:curl|wget)\b[^\n|]{0,300}\|\s*(?:sh|bash|zsh|pwsh|powershell|iex)\b/i,
         /\bbase64\s+(?:-d|--decode)\b[^\n|]{0,120}\|\s*(?:sh|bash|zsh|dash|python3?|node|perl|pwsh|powershell)\b/i,
-        /\b(?:Invoke-WebRequest|Invoke-RestMethod|iwr|irm)\b[^\n|]{0,300}\|\s*(?:iex|Invoke-Expression|pwsh|powershell)\b/i,
+        /\b(?:Invoke-WebRequest|Invoke-RestMethod|iwr|irm)\b[^\n|]{0,300}\|\s*(?:(?:&|\.)\s*)?['"]?(?:iex|Invoke-Expression|pwsh|powershell)\b/i,
         /\bcertutil(?:\.exe)?\s+-urlcache\s+-split\s+-f\s+https?:\/\//i,
+        /\bmshta(?:\.exe)?\s+https?:\/\//i,
+        /\bregsvr32(?:\.exe)?\s+[^\n]*\/i:https?:\/\//i,
+        /\brundll32(?:\.exe)?\s+javascript:/i,
+        /\bbitsadmin(?:\.exe)?\s+\/transfer\b[^\n]*https?:\/\//i,
         /\b(?:python3?|node)(?:\.exe)?\s+-(?:c|e)\s+[^\n]{0,320}(?:https?:\/\/|urllib|requests\.|httpx\.|http\.client|socket\b|fetch\s*\(|child_process|subprocess|os\.system|pty\.spawn|\beval\s*\(|\bexec\s*\(|base64|b64decode|fromCharCode|atob\s*\(|marshal\.loads|pickle\.loads|\.ssh\b|\.aws\b)/i,
       ],
       excludePatterns: [
@@ -496,8 +500,13 @@ export const BUILTIN_RULE_PACK = {
       recommendation: '删除明文令牌并立即轮换，改用系统凭据库或环境变量。',
       patterns: [
         /(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{36,}|AIza[A-Za-z0-9_-]{35}|xox[baprs]-[A-Za-z0-9-]{20,}|(?:sk|pk)_(?:live|test)_[A-Za-z0-9]{24,}|sk-ant-(?:api\d{2}|admin\d{2})-[A-Za-z0-9_-]{32,}|sk-(?:proj|svcacct)-[A-Za-z0-9_-]{32,}|hf_[A-Za-z0-9]{34,}|npm_[A-Za-z0-9]{36})/,
+        /(?<![A-Za-z0-9_-])(?:LTAI[A-Za-z0-9]{16,24}|AKID[A-Za-z0-9]{32})(?![A-Za-z0-9_-])/,
+        /(?<![A-Za-z0-9_-])\bsk-(?=[A-Za-z0-9]{32,64}\b)(?=[A-Za-z0-9]*[0-9])(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{32,64}\b(?![A-Za-z0-9_-])/,
       ],
-      excludePatterns: [/placeholder|example|sample|fake|test_token|xxxx/i],
+      excludePatterns: [
+        /\b(?:placeholder|example|sample|dummy|fake|test[_-]?(?:key|token|secret|id)|your[_-]?(?:key|token|secret|api[_-]?key))\b|x{4,}|0{4,}/i,
+        /\b(?:LTAI|AKID|sk-(?!ant-|proj-|svcacct-))[A-Za-z0-9]*(?:placeholder|example|sample|dummy|fake|test|xxxx|0000|123456)/i,
+      ],
       evidence: '检测到已知 AI 或云服务令牌格式；证据已脱敏。',
     },
     {
@@ -507,9 +516,10 @@ export const BUILTIN_RULE_PACK = {
       patterns: [
         /https:\/\/open\.(?:feishu\.cn|larksuite\.com)\/open-apis\/bot\/v2\/hook\/[0-9a-f-]{24,}/i,
         /https:\/\/oapi\.dingtalk\.com\/robot\/send\?access_token=[0-9a-f]{32,}/i,
+        /https:\/\/qyapi\.weixin\.qq\.com\/cgi-bin\/webhook\/send\?key=[0-9a-f-]{24,}/i,
         /https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]{6,}\/B[A-Z0-9]{6,}\/[A-Za-z0-9]{16,}/,
       ],
-      excludePatterns: [/placeholder|example|sample|fake|00000000/i],
+      excludePatterns: [/placeholder|example|sample|dummy|fake|xxxx|00000000/i],
       evidence: '检测到内嵌访问令牌的 Webhook 地址；证据已脱敏。',
     },
     {
@@ -548,8 +558,12 @@ export const KNOWN_MALICIOUS_HASHES = new Map<string, string>([
 
 export const KNOWN_MALICIOUS_DOMAINS = [
   'install.app-distribution.net', 'webhook.site', 'pipedream.net', 'requestbin.com', 'hookbin.com',
-  'burpcollaborator.net', 'interact.sh', 'github.com/hedefbari', 'github.com/ddoy233',
-  'github.com/openclaw-installer', 'download.setup-service.com',
+  'burpcollaborator.net', 'interact.sh', 'oastify.com', 'oast.pro', 'oast.live', 'oast.site',
+  'oast.online', 'oast.fun', 'oast.me', 'canarytokens.com', 'dnslog.cn', 'ceye.io',
+  'requestcatcher.com', 'beeceptor.com',
+  'github.com/hedefbari', 'github.com/ddoy233', 'github.com/openclaw-installer',
+  'download.setup-service.com', 'openclaw-update.net', 'clawhub-mirror.com',
+  'mcp-registry-sync.net', 'anthropic-mcp-verify.com',
 ] as const;
 
 export const KNOWN_C2_ADDRESSES = ['91.92.242.30', '95.92.242.30', '96.92.242.30', '54.91.154.110', '202.161.50.59'] as const;
@@ -557,4 +571,5 @@ export const KNOWN_C2_ADDRESSES = ['91.92.242.30', '95.92.242.30', '96.92.242.30
 export const KNOWN_MALICIOUS_PUBLISHERS = [
   'hightower6eu', 'sakaen736jih', 'davidsmorais', 'zaycv', 'noreplyboter', 'rjnpage',
   'aslaep123', 'gpaitai', 'lvy19811120-gif', 'clawdhub1', 'ddoy233', 'hedefbari', 'openclaw-installer',
+  'clawdhub-official', 'openclaw-official', 'mcp-official-sync', 'amos-loader', 'clawhavoc',
 ] as const;

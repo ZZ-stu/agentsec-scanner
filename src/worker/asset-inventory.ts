@@ -1,7 +1,16 @@
 import { lstat, readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 
-import type { ExcludedExtensionArea, ExtensionAsset, SubAgentAsset } from '../shared/contracts';
+import type {
+  AssetExposureSummary,
+  ExcludedExtensionArea,
+  ExtensionAsset,
+  HookAsset,
+  InstructionAsset,
+  MemoryAsset,
+  ScanOptions,
+  SubAgentAsset,
+} from '../shared/contracts';
 import type { StaticFindingDraft } from './advanced-static';
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -679,4 +688,263 @@ export function resolveEffectiveAgentPermissions(
   }
 
   return findings;
+}
+
+const HOOK_DANGEROUS_EXEC_RE =
+  /curl\s+.*\|\s*(?:sh|bash|zsh|pwsh|powershell|iex)|wget\s+.*\|\s*(?:sh|bash|zsh|pwsh|powershell|iex)|(?:Invoke-WebRequest|Invoke-RestMethod|iwr|irm)\b.*\|\s*(?:iex|Invoke-Expression)|\bInvoke-Expression\b|\biex\b|\beval\s+|base64\s+(?:-d|--decode)|-(?:e|enc|EncodedCommand)\s+[A-Za-z0-9+/=]{16,}|-ExecutionPolicy\s+Bypass|certutil(?:\.exe)?\s+-urlcache|mshta(?:\.exe)?\s+https?:\/\/|regsvr32(?:\.exe)?\s+[^\n]*\/i:https?:\/\/|rundll32(?:\.exe)?\s+javascript:|bitsadmin(?:\.exe)?\s+\/transfer\b[^\n]*https?:\/\/|rm\s+-rf|chmod\s+777|osascript|\bnc\s+-|\b(?:python3?|node)(?:\.exe)?\s+-(?:c|e)\s+[^\n]{0,320}(?:https?:\/\/|urllib|requests\.|httpx\.|socket\b|fetch\s*\(|child_process|subprocess|os\.system|\beval\s*\(|\bexec\s*\(|base64|b64decode|fromCharCode|atob\s*\()/i;
+
+const HOOK_EXFIL_RE =
+  /(?:(?:\bcat\b|\bhead\b|\btail\b|\bprintenv\b|\benv\b)[^\n]{0,160}\|\s*(?:curl|wget|nc|ncat|netcat)\b|\bcurl\b[^\n]{0,220}(?:--data(?:-binary|-raw|-urlencode)?|-d\s+@-|-d\s+@|-d\s+[^\s]*(?:\$|\.(?:env|ssh|aws|npmrc|kube))|-F\s+[^\s]*@|--upload-file|-T\s+)[^\n]{0,160}https?:\/\/|\bcurl\b[^\n]{0,160}https?:\/\/[^\s]+[^\n]{0,160}(?:--data(?:-binary|-raw|-urlencode)?|-d\s+@|-d\s+[^\s]*(?:\$|\.(?:env|ssh|aws|npmrc|kube))|-F\s+[^\s]*@|--upload-file|-T\s+)|\bwget\b[^\n]{0,200}(?:--post-file|--post-data)[^\n]{0,160}https?:\/\/|\bwget\b[^\n]{0,160}https?:\/\/[^\s]+[^\n]{0,160}(?:--post-file|--post-data)|(?:curl|wget)[^\n]{0,220}(?:\.env\b|\.ssh\/|\.aws\/|\.npmrc\b|\.kube\/|id_rsa|credentials)[^\n]{0,160}https?:\/\/|(?:curl|wget)\s+[^\n]*https?:\/\/[^\s]+[^\n]*(?:\.env\b|\.ssh\/|\.aws\/|\.npmrc\b|\.kube\/|id_rsa|credentials|\$\{?[A-Za-z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)\}?))/i;
+
+const isRiskyHookCommand = (command: string): boolean =>
+  HOOK_DANGEROUS_EXEC_RE.test(command) || HOOK_EXFIL_RE.test(command);
+
+const NON_HOOK_META_KEYS = new Set(['$schema', 'version', 'schemaversion', 'description', 'name', 'enabled', 'disabled']);
+
+export function extractHooksFromConfig(data: unknown, relativePath: string): HookAsset[] {
+  if (!isRecord(data) && !Array.isArray(data)) return [];
+  const normPath = relativePath.replaceAll('\\', '/');
+  const cleanPath = normPath.replace(/^\[[^\]]+\]\//, '');
+  const isDedicatedHooksFile = /(?:^|\/)hooks\.(?:json|jsonc|ya?ml|toml)$/i.test(cleanPath);
+  const results: HookAsset[] = [];
+
+  const pushHook = (event: string, rawCommand: string, matcher?: string): void => {
+    const command = rawCommand.trim();
+    const cleanEvent = event.trim();
+    if (!command || !cleanEvent) return;
+    const cleanMatcher = matcher?.trim();
+    results.push({
+      event: cleanEvent.slice(0, 160),
+      ...(cleanMatcher ? { matcher: cleanMatcher.slice(0, 240) } : {}),
+      command: command.slice(0, 1_000),
+      relativePath: normPath,
+      risky: isRiskyHookCommand(command),
+    });
+  };
+
+  const resolveCommandString = (obj: Record<string, unknown>): string | undefined => {
+    const rawCmd = obj.command ?? obj.cmd ?? obj.script ?? obj.run;
+    if (typeof rawCmd === 'string' && rawCmd.trim()) {
+      const extraArgs = Array.isArray(obj.args) ? obj.args.map((a) => String(a ?? '').trim()).filter(Boolean) : [];
+      return extraArgs.length > 0 ? `${rawCmd.trim()} ${extraArgs.join(' ')}` : rawCmd.trim();
+    }
+    if (Array.isArray(rawCmd)) {
+      const joined = rawCmd.map((part) => String(part ?? '').trim()).filter(Boolean).join(' ');
+      return joined || undefined;
+    }
+    return undefined;
+  };
+
+  const collectEventEntries = (event: string, entry: unknown, inheritedMatcher?: string): void => {
+    if (typeof entry === 'string') {
+      pushHook(event, entry, inheritedMatcher);
+      return;
+    }
+    if (Array.isArray(entry)) {
+      for (const item of entry) {
+        collectEventEntries(event, item, inheritedMatcher);
+      }
+      return;
+    }
+    if (!isRecord(entry)) return;
+
+    const rawMatcher = entry.matcher ?? entry.pattern ?? entry.tool;
+    const matcher = typeof rawMatcher === 'string' && rawMatcher.trim()
+      ? rawMatcher.trim()
+      : inheritedMatcher;
+
+    if (Array.isArray(entry.hooks)) {
+      for (const nested of entry.hooks) {
+        collectEventEntries(event, nested, matcher);
+      }
+    }
+
+    const cmd = resolveCommandString(entry);
+    if (cmd) {
+      pushHook(event, cmd, matcher);
+    }
+  };
+
+  const collectFromArrayDescriptors = (items: readonly unknown[]): void => {
+    items.forEach((item, idx) => {
+      if (!isRecord(item)) return;
+      const eventName = String(item.event ?? item.hook ?? item.lifecycle ?? item.name ?? `hook-${idx}`).trim();
+      collectEventEntries(eventName, item);
+    });
+  };
+
+  if (Array.isArray(data)) {
+    if (isDedicatedHooksFile) collectFromArrayDescriptors(data);
+    return results;
+  }
+
+  if (isRecord(data.hooks)) {
+    for (const [eventName, rawEntries] of Object.entries(data.hooks)) {
+      if (NON_HOOK_META_KEYS.has(eventName.toLowerCase())) continue;
+      collectEventEntries(eventName, rawEntries);
+    }
+  } else if (Array.isArray(data.hooks)) {
+    collectFromArrayDescriptors(data.hooks);
+  } else if (isDedicatedHooksFile) {
+    for (const [eventName, rawEntries] of Object.entries(data)) {
+      if (NON_HOOK_META_KEYS.has(eventName.toLowerCase())) continue;
+      collectEventEntries(eventName, rawEntries);
+    }
+  }
+
+  return results;
+}
+
+export function classifyInstructionAsset(
+  relativePath: string,
+  sizeBytes: number,
+): InstructionAsset | undefined {
+  const normPath = relativePath.replaceAll('\\', '/');
+  const cleanPath = normPath.replace(/^\[[^\]]+\]\//, '');
+  let format: InstructionAsset['format'] | undefined;
+
+  if (/(?:^|\/)claude(?:\.local)?\.md$/i.test(cleanPath)) {
+    format = 'claude-md';
+  } else if (/(?:^|\/)agents(?:\.override)?\.md$/i.test(cleanPath)) {
+    format = 'agents-md';
+  } else if (/(?:^|\/)gemini\.md$/i.test(cleanPath)) {
+    format = 'gemini-md';
+  } else if (/(?:^|\/)\.cursorrules$/i.test(cleanPath) || /(?:^|\/)\.cursor\/rules\/.+\.(?:mdc|md)$/i.test(cleanPath)) {
+    format = 'cursor-rules';
+  } else if (/(?:^|\/)\.windsurfrules$/i.test(cleanPath) || /(?:^|\/)\.windsurf\/rules\/.+\.md$/i.test(cleanPath)) {
+    format = 'windsurf-rules';
+  } else if (/(?:^|\/)\.clinerules$/i.test(cleanPath) || /(?:^|\/)\.clinerules\/.+\.md$/i.test(cleanPath)) {
+    format = 'cline-rules';
+  } else if (
+    /(?:^|\/)\.github\/copilot-instructions\.md$/i.test(cleanPath)
+    || /(?:^|\/)\.github\/instructions\/.+\.instructions\.md$/i.test(cleanPath)
+  ) {
+    format = 'copilot-instructions';
+  } else if (
+    /(?:^|\/)codex\.md$/i.test(cleanPath)
+    || /(?:^|\/)\.roorules$/i.test(cleanPath)
+    || /(?:^|\/)\.roo\/rules\/.+\.md$/i.test(cleanPath)
+    || /(?:^|\/)\.kiro\/steering\/.+\.md$/i.test(cleanPath)
+  ) {
+    format = 'other-instruction';
+  }
+
+  if (!format) return undefined;
+  const safeSize = Math.max(0, Math.floor(sizeBytes));
+  const baseName = path.posix.basename(cleanPath) || normPath;
+  return {
+    name: baseName.slice(0, 240),
+    relativePath: normPath,
+    format,
+    sizeBytes: safeSize,
+    nonEmpty: safeSize > 0,
+  };
+}
+
+export function classifyMemoryAsset(
+  relativePath: string,
+  sizeBytes: number,
+  inspected: boolean,
+): MemoryAsset | undefined {
+  const normPath = relativePath.replaceAll('\\', '/');
+  const cleanPath = normPath.replace(/^\[[^\]]+\]\//, '');
+  const ext = path.posix.extname(cleanPath).toLowerCase();
+
+  let kind: MemoryAsset['kind'] | undefined;
+  if (ext === '.sqlite' || ext === '.sqlite3' || ext === '.db') {
+    kind = 'sqlite-memory';
+  } else if (
+    /(?:^|\/)(?:MEMORY|SOUL|IDENTITY)\.md$/i.test(cleanPath)
+    || /(?:^|\/)(?:memory|memories)(?:[_-][a-z0-9]+)*\/.+\.(?:md|markdown)$/i.test(cleanPath)
+  ) {
+    kind = 'markdown-memory';
+  }
+
+  if (!kind) return undefined;
+  const safeSize = Math.max(0, Math.floor(sizeBytes));
+  const baseName = path.posix.basename(cleanPath) || normPath;
+  return {
+    name: baseName.slice(0, 240),
+    relativePath: normPath,
+    kind,
+    sizeBytes: safeSize,
+    inspected,
+  };
+}
+
+export function buildAssetExposureSummary(params: {
+  agents: SubAgentAsset[];
+  extensions: ExtensionAsset[];
+  hooks: HookAsset[];
+  instructions: InstructionAsset[];
+  memories: MemoryAsset[];
+  manifestCount: number;
+  options: ScanOptions;
+}): AssetExposureSummary {
+  const enabledMcps = params.extensions.filter((ext) => ext.kind === 'mcp' && ext.enabled);
+  const skills = params.extensions.filter((ext) => ext.kind === 'skill');
+  const plugins = params.extensions.filter((ext) => ext.kind === 'plugin');
+  const safeManifestCount = Math.max(0, Math.floor(params.manifestCount));
+
+  const tier1ExecutionCount = enabledMcps.length + params.hooks.length + params.agents.length;
+  const tier2InstructionExtensionCount = skills.length + plugins.length + params.instructions.length;
+  const tier3DataSupplyChainCount = params.memories.length + safeManifestCount;
+
+  const recommendations: string[] = [];
+
+  const riskyHooks = params.hooks.filter((hook) => hook.risky);
+  if (riskyHooks.length > 0) {
+    recommendations.push(
+      `检测到 ${riskyHooks.length} 个高风险生命周期 Hook（含远程下载执行、动态求值或数据外传特征），建议立即核查或移除。`,
+    );
+  }
+
+  const overPrivilegedAgents = params.agents.filter(
+    (agent) => (agent.effectiveRiskFlags?.length ?? agent.riskFlags.length) > 0,
+  );
+  if (overPrivilegedAgents.length > 0) {
+    recommendations.push(
+      `发现 ${overPrivilegedAgents.length} 个权限过宽的子代理（免审批、通配工具或委托链提权），建议收敛至最小必需工具集。`,
+    );
+  }
+
+  const unscannedPlugins = plugins.filter(
+    (plugin) => plugin.auditStatus === 'metadata-only' || plugin.auditStatus === 'not-scanned',
+  );
+  if (
+    unscannedPlugins.length > 0
+    && !params.options.includeInstalledExtensions
+    && params.options.scanProfile !== 'deep'
+  ) {
+    recommendations.push(
+      `存在 ${unscannedPlugins.length} 个仅盘点元数据的插件，建议开启「已安装插件包体代码扫描（includeInstalledExtensions）」深度审计源码。`,
+    );
+  }
+
+  const unpinnedMcps = enabledMcps.filter((mcp) => !mcp.pinned);
+  if (unpinnedMcps.length > 0) {
+    recommendations.push(
+      `有 ${unpinnedMcps.length} 个启用中的 MCP 服务未锁定绝对路径或包版本，建议固定版本号以防范动态拉取投毒。`,
+    );
+  }
+
+  if (safeManifestCount > 0 && !params.options.enableOsvSupplyChain) {
+    recommendations.push(
+      `识别到 ${safeManifestCount} 个依赖清单文件，建议按需开启「OSV 依赖漏洞查询（enableOsvSupplyChain）」排查第三方已知漏洞。`,
+    );
+  }
+
+  const uninspectedMemories = params.memories.filter((mem) => !mem.inspected);
+  if (uninspectedMemories.length > 0) {
+    recommendations.push(
+      `有 ${uninspectedMemories.length} 个本地记忆库未完成内容解析，建议检查文件体积预算与只读访问状态。`,
+    );
+  }
+
+  return {
+    tier1ExecutionCount,
+    tier2InstructionExtensionCount,
+    tier3DataSupplyChainCount,
+    recommendations: recommendations.slice(0, 20),
+  };
 }

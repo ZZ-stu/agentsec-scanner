@@ -12,6 +12,12 @@ import {
 } from '@lucide/vue';
 import { computed, ref } from 'vue';
 import type { ScanResult, TargetSummary } from '../../shared/contracts';
+import {
+  AGENT_GROUP_DEFS,
+  classifyTargetGroup,
+  targetKindLabel,
+  type AgentGroupKey,
+} from '../utils/agent-taxonomy';
 import { computeSecurityScore, hasSubstantiveCoverageGap, summarizeEffectiveRisks } from '../utils/score';
 import AgentAvatar from './AgentAvatar.vue';
 
@@ -44,18 +50,7 @@ const SUPPORTED_HOSTS_PREVIEW = [
   'MCP Servers',
 ];
 
-const KIND_LABELS: Record<string, string> = {
-  'OpenClaw Agent': 'OpenClaw 智能体',
-  'Claude Desktop Agent': '桌面智能体',
-  'Claude Code Agent': '编程智能体',
-  'Cursor Agent': '编程智能体',
-  'Project Workspace': '项目工作区',
-  'Generic Agent': '通用智能体',
-  'Local Agent': '通用智能体',
-};
-const targetKindLabel = (kind: string): string => KIND_LABELS[kind] ?? kind;
-
-type GroupFilter = 'all' | 'coding' | 'desktop' | 'project' | 'ecosystem' | 'risky';
+type GroupFilter = 'all' | 'risky' | AgentGroupKey;
 type SortField = 'risk' | 'name' | 'files';
 const activeGroup = ref<GroupFilter>('all');
 const sortField = ref<SortField>('risk');
@@ -70,18 +65,16 @@ const toggleSort = (field: SortField): void => {
   }
 };
 
-const classifyGroup = (kind: string): 'coding' | 'desktop' | 'project' | 'ecosystem' => {
-  const label = targetKindLabel(kind);
-  if (kind === 'Project Workspace' || label.includes('项目工作区')) return 'project';
-  if (label.includes('编程') || label.includes('命令行')) return 'coding';
-  if (label.includes('桌面') || label.includes('IDE') || label.includes('OpenClaw') || label.includes('浏览器')) return 'desktop';
-  return 'ecosystem';
-};
-
 const groupCounts = computed(() => {
-  const counts = { coding: 0, desktop: 0, project: 0, ecosystem: 0 };
+  const counts: Record<AgentGroupKey, number> = {
+    coding: 0,
+    desktop: 0,
+    ecosystem: 0,
+    project: 0,
+    other: 0,
+  };
   for (const target of props.targets) {
-    counts[classifyGroup(target.kind)] += 1;
+    counts[classifyTargetGroup(target)] += 1;
   }
   return counts;
 });
@@ -103,11 +96,11 @@ const scoreToneFor = (score: number): 'clean' | 'medium' | 'high' =>
 const filteredTargets = computed(() => {
   const q = props.query.trim().toLocaleLowerCase('zh-CN');
   const list = props.targets.filter((target) => {
-    const label = targetKindLabel(target.kind);
+    const label = targetKindLabel(target);
     if (activeGroup.value === 'risky') {
       const effective = effectiveForTarget(target.id);
       if (!effective || effective.total === 0) return false;
-    } else if (activeGroup.value !== 'all' && classifyGroup(target.kind) !== activeGroup.value) {
+    } else if (activeGroup.value !== 'all' && classifyTargetGroup(target) !== activeGroup.value) {
       return false;
     }
     if (!q) return true;
@@ -223,15 +216,11 @@ const heroSubline = computed(() => {
   return `已检查 ${s.scanned} / ${props.targets.length} 个本机 AI 应用，发现 ${s.totalFindings} 项风险（涉及 ${s.riskyAgents} 个应用）${fixPart}。`;
 });
 
-const visibleGroupChips = computed(() => {
-  const items: Array<{ key: 'coding' | 'desktop' | 'project' | 'ecosystem'; label: string; count: number }> = [
-    { key: 'coding', label: '编程与终端', count: groupCounts.value.coding },
-    { key: 'desktop', label: '桌面与 IDE', count: groupCounts.value.desktop },
-    { key: 'project', label: '项目工作区', count: groupCounts.value.project },
-    { key: 'ecosystem', label: 'Skill 与 MCP', count: groupCounts.value.ecosystem },
-  ];
-  return items.filter((item) => item.count > 0 || activeGroup.value === item.key);
-});
+const visibleGroupChips = computed(() =>
+  AGENT_GROUP_DEFS
+    .map((group) => ({ ...group, count: groupCounts.value[group.key] }))
+    .filter((item) => item.count > 0 || activeGroup.value === item.key),
+);
 </script>
 
 <template>
@@ -465,7 +454,7 @@ const visibleGroupChips = computed(() => {
               <AgentAvatar :name="target.name" :adapter-id="target.adapterId" size="md" />
               <span class="asset-name-stack">
                 <b>{{ target.name }}</b>
-                <small>{{ targetKindLabel(target.kind) }}<template v-if="target.detectedVersion"> · v{{ target.detectedVersion }}</template></small>
+                <small>{{ targetKindLabel(target) }}<template v-if="target.detectedVersion"> · v{{ target.detectedVersion }}</template></small>
               </span>
             </span>
 

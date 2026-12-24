@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { Check, Clock3, LayoutGrid, Settings, ShieldAlert, ShieldCheck, SlidersHorizontal } from '@lucide/vue';
+import { Check, Clock3, LayoutGrid, Settings, ShieldAlert, ShieldCheck } from '@lucide/vue';
 import { computed, ref } from 'vue';
 import { QUICK_RULE_PACK_VERSION, type ScanResult, type TargetSummary } from '../../shared/contracts';
+import { targetKindLabel } from '../utils/agent-taxonomy';
 import { hasSubstantiveCoverageGap, summarizeEffectiveRisks } from '../utils/score';
 import AgentAvatar from './AgentAvatar.vue';
 
@@ -23,19 +24,7 @@ const emit = defineEmits<{
   security: [];
   history: [];
   settings: [];
-  'open-config': [];
 }>();
-
-const KIND_LABELS: Record<string, string> = {
-  'OpenClaw Agent': 'OpenClaw 智能体',
-  'Claude Desktop Agent': '桌面智能体',
-  'Claude Code Agent': '编程智能体',
-  'Cursor Agent': '编程智能体',
-  'Project Workspace': '项目工作区',
-  'Generic Agent': '通用智能体',
-  'Local Agent': '通用智能体',
-};
-const targetKindLabel = (kind: string): string => KIND_LABELS[kind] ?? kind;
 
 const onlyRisky = ref(false);
 
@@ -157,7 +146,7 @@ const badgeForTarget = (targetId: string): { text: string; tone: 'high' | 'mediu
             <AgentAvatar :name="target.name" :adapter-id="target.adapterId" size="xs" />
             <span class="target-row-text">
               <b>{{ target.name }}</b>
-              <small>{{ targetKindLabel(target.kind) }}</small>
+              <small>{{ targetKindLabel(target) }}</small>
             </span>
             <span v-if="badgeForTarget(target.id)?.tone === 'clean'" class="rail-clean-dot" title="未见安全风险">
               <Check :size="12" />
@@ -188,10 +177,9 @@ const badgeForTarget = (targetId: string): { text: string; tone: 'high' | 'mediu
             </div>
             <div class="rail-guard-foot">
               <span>规则库 {{ rulePackShort }}</span>
-              <button type="button" class="rail-config-link" @click="emit('open-config')">
-                <SlidersHorizontal :size="11" />
-                {{ (enabledOptionCount ?? 0) > 0 ? `高级检测 (${enabledOptionCount})` : '扫描设置' }}
-              </button>
+              <span class="rail-mode-tag" :class="{ enhanced: (enabledOptionCount ?? 0) > 0 }">
+                {{ (enabledOptionCount ?? 0) > 0 ? `增强 +${enabledOptionCount}` : '离线只读' }}
+              </span>
             </div>
           </div>
         </div>
@@ -207,6 +195,13 @@ const badgeForTarget = (targetId: string): { text: string; tone: 'high' | 'mediu
       >
         <Settings :size="16" />
         <span>设置</span>
+        <small
+          v-if="(enabledOptionCount ?? 0) > 0"
+          class="nav-count-badge muted"
+          :title="`已开启 ${enabledOptionCount} 项增强检测`"
+        >
+          +{{ enabledOptionCount }}
+        </small>
       </button>
     </div>
   </aside>

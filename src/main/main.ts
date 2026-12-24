@@ -68,6 +68,7 @@ const CHANNELS = {
   trustFinding: 'agentsec:trust-finding',
   removeTrust: 'agentsec:remove-trust',
   pruneTrust: 'agentsec:prune-trust',
+  confirmBaselineDrift: 'agentsec:confirm-baseline-drift',
   history: 'agentsec:history',
   scanHistory: 'agentsec:scan-history',
   setWindowTheme: 'agentsec:set-window-theme',
@@ -102,10 +103,21 @@ const applyNativeWindowChrome = (preference: 'light' | 'dark' | 'system'): void 
 const packagedRendererUrl = (): string =>
   pathToFileURL(path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`)).href;
 
+const preferredDevServerUrl = (): string | undefined => {
+  if (!MAIN_WINDOW_VITE_DEV_SERVER_URL) return undefined;
+  return MAIN_WINDOW_VITE_DEV_SERVER_URL.replace('://localhost:', '://127.0.0.1:');
+};
+
+const isTrustedDevUrl = (url: string): boolean => {
+  if (!MAIN_WINDOW_VITE_DEV_SERVER_URL) return false;
+  const loopbackUrl = preferredDevServerUrl()!;
+  return url.startsWith(MAIN_WINDOW_VITE_DEV_SERVER_URL) || url.startsWith(loopbackUrl);
+};
+
 const isTrustedSender = (event: IpcMainInvokeEvent): boolean => {
   const senderUrl = event.senderFrame?.url;
   if (!senderUrl) return false;
-  if (MAIN_WINDOW_VITE_DEV_SERVER_URL) return senderUrl.startsWith(MAIN_WINDOW_VITE_DEV_SERVER_URL);
+  if (MAIN_WINDOW_VITE_DEV_SERVER_URL) return isTrustedDevUrl(senderUrl);
   const expected = packagedRendererUrl();
   return senderUrl === expected || senderUrl.startsWith(`${expected}#`);
 };
@@ -325,6 +337,12 @@ const registerIpc = (): void => {
     assertTrusted(event);
     return worker().request<PruneTrustOutcome>({ operation: 'prune-trust' });
   });
+  ipcMain.handle(CHANNELS.confirmBaselineDrift, async (event, rawScanId: unknown, rawFindingId: unknown): Promise<ScanResult> => {
+    assertTrusted(event);
+    const scanId = scanIdSchema.parse(rawScanId);
+    const findingId = findingIdSchema.parse(rawFindingId);
+    return worker().request<ScanResult>({ operation: 'confirm-baseline-drift', scanId, findingId });
+  });
   ipcMain.handle(CHANNELS.history, async (event): Promise<RemediationTransaction[]> => {
     assertTrusted(event);
     return worker().request<RemediationTransaction[]>({ operation: 'history' });
@@ -407,14 +425,29 @@ const createWindow = async (): Promise<void> => {
   });
   mainWindow.webContents.on('will-navigate', (event, url) => {
     const trusted = MAIN_WINDOW_VITE_DEV_SERVER_URL
-      ? url.startsWith(MAIN_WINDOW_VITE_DEV_SERVER_URL)
+      ? isTrustedDevUrl(url)
       : url === packagedRendererUrl() || url.startsWith(`${packagedRendererUrl()}#`);
     if (!trusted) event.preventDefault();
   });
-  mainWindow.once('ready-to-show', () => mainWindow?.show());
+  const revealWindow = (): void => {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+      mainWindow.show();
+    }
+  };
+  mainWindow.once('ready-to-show', revealWindow);
+  mainWindow.webContents.on('did-finish-load', revealWindow);
 
-  if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
-    await mainWindow.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
+  const devServerUrl = preferredDevServerUrl();
+  if (devServerUrl) {
+    try {
+      await mainWindow.loadURL(devServerUrl);
+    } catch (error: unknown) {
+      const code = (error as { code?: string } | null)?.code;
+      const errno = (error as { errno?: number } | null)?.errno;
+      if (code !== 'ERR_ABORTED' && errno !== -3) {
+        throw error;
+      }
+    }
   } else {
     await mainWindow.loadFile(path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`));
   }

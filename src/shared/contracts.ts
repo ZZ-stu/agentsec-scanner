@@ -207,9 +207,52 @@ export interface McpReconciliationItem {
   note: string;
 }
 
+export interface HookAsset {
+  event: string;
+  matcher?: string;
+  command: string;
+  relativePath: string;
+  risky: boolean;
+}
+
+export interface InstructionAsset {
+  name: string;
+  relativePath: string;
+  format:
+    | 'claude-md'
+    | 'agents-md'
+    | 'gemini-md'
+    | 'cursor-rules'
+    | 'windsurf-rules'
+    | 'cline-rules'
+    | 'copilot-instructions'
+    | 'other-instruction';
+  sizeBytes: number;
+  nonEmpty: boolean;
+}
+
+export interface MemoryAsset {
+  name: string;
+  relativePath: string;
+  kind: 'markdown-memory' | 'sqlite-memory';
+  sizeBytes: number;
+  inspected: boolean;
+}
+
+export interface AssetExposureSummary {
+  tier1ExecutionCount: number;
+  tier2InstructionExtensionCount: number;
+  tier3DataSupplyChainCount: number;
+  recommendations: string[];
+}
+
 export interface AssetInventory {
   agents: SubAgentAsset[];
   extensions: ExtensionAsset[];
+  hooks?: HookAsset[];
+  instructions?: InstructionAsset[];
+  memories?: MemoryAsset[];
+  exposureSummary?: AssetExposureSummary;
   excludedExtensionAreas?: ExcludedExtensionArea[];
   mcpReconciliation?: McpReconciliationItem[];
 }
@@ -237,6 +280,7 @@ export type RemediationRecipeId =
   | 'strip-unicode-poisoning'
   | 'harden-json-config'
   | 'harden-toml-config'
+  | 'harden-subagent-permissions'
   | 'remove-dangerous-hook'
   | 'quarantine-skill'
   | 'quarantine-file';
@@ -485,6 +529,7 @@ export interface DesktopBridge {
   trustFinding: (scanId: string, findingId: string, scope: TrustScope) => Promise<TrustFindingOutcome>;
   removeTrustEntry: (entryId: string) => Promise<RemoveTrustOutcome>;
   pruneStaleTrustEntries: () => Promise<PruneTrustOutcome>;
+  confirmBaselineDrift?: (scanId: string, findingId: string) => Promise<ScanResult>;
   listHistory: () => Promise<RemediationTransaction[]>;
   listScans: (targetId?: string) => Promise<ScanResult[]>;
   previewFinding: (scanId: string, findingId: string) => Promise<FindingPreview>;
@@ -521,6 +566,7 @@ export type WorkerRequest =
   | { schemaVersion: typeof WORKER_SCHEMA_VERSION; requestId: string; operation: 'trust-finding'; scanId: string; findingId: string; scope: TrustScope }
   | { schemaVersion: typeof WORKER_SCHEMA_VERSION; requestId: string; operation: 'remove-trust'; entryId: string }
   | { schemaVersion: typeof WORKER_SCHEMA_VERSION; requestId: string; operation: 'prune-trust' }
+  | { schemaVersion: typeof WORKER_SCHEMA_VERSION; requestId: string; operation: 'confirm-baseline-drift'; scanId: string; findingId: string }
   | { schemaVersion: typeof WORKER_SCHEMA_VERSION; requestId: string; operation: 'history' }
   | { schemaVersion: typeof WORKER_SCHEMA_VERSION; requestId: string; operation: 'scan-history'; targetId?: string }
   | { schemaVersion: typeof WORKER_SCHEMA_VERSION; requestId: string; operation: 'get-diagnostics' }

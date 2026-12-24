@@ -12,6 +12,7 @@ import {
 import { computed, ref, watch } from 'vue';
 import type { QuarantineItem, RemediationTransaction, ScanResult, TrustEntry } from '../../shared/contracts';
 import type { HistoryTab } from '../composables/use-scanner';
+import { targetKindLabel } from '../utils/agent-taxonomy';
 import AgentAvatar from './AgentAvatar.vue';
 
 const props = defineProps<{
@@ -113,7 +114,7 @@ const filteredScans = computed(() => {
   const query = props.query.trim().toLocaleLowerCase('zh-CN');
   if (!query) return props.scanHistory;
   return props.scanHistory.filter((item) =>
-    [item.target.name, item.target.kind, item.id, item.coverage.status].some((value) =>
+    [item.target.name, targetKindLabel(item.target), item.target.kind, item.id, item.coverage.status].some((value) =>
       value.toLocaleLowerCase('zh-CN').includes(query),
     ),
   );

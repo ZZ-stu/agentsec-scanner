@@ -2,13 +2,13 @@ import { mkdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-import type { ExtensionAsset, ScanCategory, Severity, SkipSummary, SubAgentAsset } from '../shared/contracts';
+import type { ExtensionAsset, HookAsset, ScanCategory, Severity, SkipSummary, SubAgentAsset } from '../shared/contracts';
 import type { PinningArtifact } from './advanced-static';
 import type { HostDefaultPolicy } from './asset-inventory';
 import type { DeepPluginResult } from './deep-plugin';
 import type { ObservedMcpRecord } from './mcp-reconcile';
 
-export const SCAN_CACHE_ENGINE_VERSION = 'v2026.12.2-precision1';
+export const SCAN_CACHE_ENGINE_VERSION = 'v2026.12.3-aibom3';
 const MAX_FILE_CACHE_ROWS = 60_000;
 
 export interface CachedFindingDraft {
@@ -35,6 +35,7 @@ export interface CachedAnalyzerBump {
 
 export interface CachedFileAnalysis {
   inspected: boolean;
+  contentInspected?: boolean;
   sha256?: string;
   drafts: Array<{ trackerId: string; isStrictJson: boolean; draft: CachedFindingDraft }>;
   analyzerBumps: CachedAnalyzerBump[];
@@ -50,6 +51,7 @@ export interface CachedFileAnalysis {
   observedMcp?: ObservedMcpRecord[];
   hostDefaultPolicy?: HostDefaultPolicy;
   structuredSubAgents?: SubAgentAsset[];
+  hooks?: HookAsset[];
   mcpExtensions?: ExtensionAsset[];
   mcpComponents?: Array<{ name: string; relativePath: string; combinedText: string }>;
   pinningArtifacts?: PinningArtifact[];

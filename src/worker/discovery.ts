@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { access, lstat, readFile, readdir, realpath } from 'node:fs/promises';
 import { homedir, platform } from 'node:os';
@@ -196,6 +197,19 @@ const adapters: readonly AgentAdapter[] = [
     candidates: (ctx) => [{ rootPath: path.join(ctx.userHome, '.openclaw') }],
   },
   {
+    id: 'hermes',
+    name: 'Hermes Agent',
+    kind: '自主智能体',
+    matches: (rootPath) =>
+      baseLower(rootPath) === '.hermes'
+      || (baseLower(rootPath) === 'hermes' && ['.config', 'roaming', 'application support'].includes(parentLower(rootPath))),
+    detectVersion: (rootPath) => detectCommonVersion(rootPath),
+    candidates: (ctx) => [
+      { rootPath: path.join(ctx.userHome, '.hermes'), requireNonEmpty: true },
+      { rootPath: path.join(ctx.xdgConfig, 'hermes'), requireNonEmpty: true },
+    ],
+  },
+  {
     id: 'claude-desktop',
     name: 'Claude Desktop',
     kind: '桌面智能体',
@@ -331,10 +345,13 @@ const adapters: readonly AgentAdapter[] = [
   {
     id: 'workbuddy',
     name: 'WorkBuddy',
-    kind: '桌面与编程智能体',
-    matches: (rootPath) => baseLower(rootPath) === '.workbuddy' || baseLower(rootPath) === 'workbuddy',
+    kind: '桌面智能体',
+    matches: (rootPath) => ['.workbuddy', '.workbuddy-ai', 'workbuddy', 'workbuddy-ai'].includes(baseLower(rootPath)),
     detectVersion: (rootPath) => detectCommonVersion(rootPath, ['last-launch.json', 'startup-seed-version.json']),
-    candidates: (ctx) => [{ rootPath: path.join(ctx.userHome, '.workbuddy'), excludedSubpaths: ['workspace', 'projects', 'app'] }],
+    candidates: (ctx) => [
+      { rootPath: path.join(ctx.userHome, '.workbuddy-ai'), excludedSubpaths: ['workspace', 'projects', 'app', 'binaries'] },
+      { rootPath: path.join(ctx.userHome, '.workbuddy'), excludedSubpaths: ['workspace', 'projects', 'app', 'binaries'] },
+    ],
   },
   {
     id: 'codebuddy',
@@ -1010,6 +1027,18 @@ const discoverProjectWorkspaces = async (
   return results;
 };
 
+const resolveCanonicalPath = async (candidate: string): Promise<string> => {
+  const resolved = path.resolve(candidate);
+  try {
+    return await realpath(resolved);
+  } catch (error) {
+    if (resolved.startsWith('\\\\') && await pathExists(resolved)) {
+      return resolved;
+    }
+    throw error;
+  }
+};
+
 export async function registerTarget(
   candidate: string,
   options: {
@@ -1021,7 +1050,7 @@ export async function registerTarget(
     displaySuffix?: string;
   } = {},
 ): Promise<InternalTarget> {
-  const rootPath = await realpath(path.resolve(candidate));
+  const rootPath = await resolveCanonicalPath(candidate);
   await access(rootPath);
   const pathAdapter = identifyAdapter(rootPath);
   const overrideAdapter = pathAdapter.id === 'generic' ? findAdapterById(options.adapterOverride) : undefined;
@@ -1035,7 +1064,7 @@ export async function registerTarget(
   for (const file of options.companionFiles ?? []) {
     if (await isRegularFile(file)) {
       try {
-        validCompanionFiles.push(await realpath(file));
+        validCompanionFiles.push(await resolveCanonicalPath(file));
       } catch {
         // Ignore inaccessible optional companion files.
       }
@@ -1046,7 +1075,7 @@ export async function registerTarget(
   for (const extra of options.additionalRoots ?? []) {
     if (await isDirectory(extra.rootPath)) {
       try {
-        const resolved = await realpath(extra.rootPath);
+        const resolved = await resolveCanonicalPath(extra.rootPath);
         if (resolved.toLowerCase() !== rootPath.toLowerCase()) {
           validAdditionalRoots.push({ label: extra.label, rootPath: resolved });
         }
@@ -1060,7 +1089,7 @@ export async function registerTarget(
   const baseDisplayName = treatAsProjectWorkspace
     ? `项目 · ${formatGenericDisplayName(base) || base}`
     : (adapter.id === 'generic' ? formatGenericDisplayName(base) || adapter.name : adapter.name);
-  const displayName = !treatAsProjectWorkspace && adapter.id !== 'generic' && suffix
+  const displayName = !treatAsProjectWorkspace && suffix && (adapter.id !== 'generic' || suffix.startsWith('WSL ·'))
     ? `${baseDisplayName} (${suffix})`
     : baseDisplayName;
 
@@ -1260,6 +1289,259 @@ export async function registerDirectoryTargets(candidate: string): Promise<Inter
   return [await registerTarget(rootPath)];
 }
 
+const IGNORED_WSL_DISTROS = new Set([
+  'docker-desktop',
+  'docker-desktop-data',
+]);
+
+const VALID_WSL_DISTRO_NAME_RE = /^[A-Za-z0-9._-]+$/;
+const WSL_EXEC_TIMEOUT_MS = 1_200;
+const MAX_WSL_DISTROS = 8;
+const MAX_WSL_USERS_PER_DISTRO = 16;
+
+interface WslUserHomeRoot {
+  distro: string;
+  userHome: string;
+  userLabel?: string;
+}
+
+const isIgnoredWslDistro = (distro: string): boolean =>
+  IGNORED_WSL_DISTROS.has(distro.trim().toLowerCase());
+
+export const parseWslDistroListOutput = (raw: Buffer | string): string[] => {
+  let decoded: string;
+  if (typeof raw === 'string') {
+    decoded = raw;
+  } else if (raw.length >= 2 && raw[0] === 0xff && raw[1] === 0xfe) {
+    const body = raw.subarray(2);
+    decoded = (body.length % 2 === 0 ? body : body.subarray(0, body.length - 1)).toString('utf16le');
+  } else if (raw.includes(0)) {
+    decoded = (raw.length % 2 === 0 ? raw : raw.subarray(0, raw.length - 1)).toString('utf16le');
+  } else {
+    decoded = raw.toString('utf8');
+  }
+
+  const cleaned = decoded.replace(/\0/g, '').replace(/^\uFEFF/, '');
+  const seen = new Set<string>();
+  const distros: string[] = [];
+  for (const rawLine of cleaned.split(/\r?\n/)) {
+    const name = rawLine.trim();
+    if (!name || name.length > 64) continue;
+    if (!VALID_WSL_DISTRO_NAME_RE.test(name)) continue;
+    if (isIgnoredWslDistro(name)) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    distros.push(name);
+  }
+  return distros;
+};
+
+const listRunningWslDistros = (): Promise<string[]> =>
+  new Promise((resolve) => {
+    const probeAll = process.env.AGENTSEC_WSL_PROBE_ALL === '1';
+    const args = probeAll ? ['-l', '-q'] : ['-l', '--running', '-q'];
+    execFile(
+      'wsl.exe',
+      args,
+      {
+        encoding: 'buffer',
+        timeout: WSL_EXEC_TIMEOUT_MS,
+        windowsHide: true,
+        maxBuffer: 256 * 1024,
+      },
+      (error, stdout) => {
+        if (error || !stdout) {
+          resolve([]);
+          return;
+        }
+        resolve(parseWslDistroListOutput(stdout).slice(0, MAX_WSL_DISTROS));
+      },
+    );
+  });
+
+const enumerateWslDistroHomes = async (distro: string, distroRoot: string): Promise<WslUserHomeRoot[]> => {
+  const homes: WslUserHomeRoot[] = [];
+  const homeParent = path.join(distroRoot, 'home');
+  try {
+    const entries = await readdir(homeParent, { withFileTypes: true });
+    for (const entry of entries) {
+      if (homes.length >= MAX_WSL_USERS_PER_DISTRO) break;
+      if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+      if (entry.name.startsWith('.')) continue;
+      homes.push({
+        distro,
+        userHome: path.join(homeParent, entry.name),
+        userLabel: entry.name,
+      });
+    }
+  } catch {
+    // /home may be absent or unreadable in minimal containers.
+  }
+
+  const rootHome = path.join(distroRoot, 'root');
+  if (await isDirectory(rootHome)) {
+    homes.push({
+      distro,
+      userHome: rootHome,
+      userLabel: 'root',
+    });
+  }
+  return homes;
+};
+
+const parseConfiguredWslRoots = async (rawEnv: string): Promise<WslUserHomeRoot[]> => {
+  const entries = rawEnv.split(path.delimiter).map((item) => item.trim()).filter(Boolean);
+  const homes: WslUserHomeRoot[] = [];
+
+  for (const entry of entries) {
+    const eqIdx = entry.indexOf('=');
+    if (eqIdx > 0 && !/[\\/:]/.test(entry.slice(0, eqIdx))) {
+      const distro = entry.slice(0, eqIdx).trim();
+      const rawHome = entry.slice(eqIdx + 1).trim();
+      if (!distro || !rawHome || isIgnoredWslDistro(distro)) continue;
+      if (await isDirectory(rawHome)) {
+        homes.push({ distro, userHome: rawHome });
+      }
+      continue;
+    }
+
+    const normalizedUnc = entry.replaceAll('\\', '/');
+    const uncMatch = /^\/\/(?:wsl\.localhost|wsl\$)\/([^/]+)(?:\/(.*))?$/i.exec(normalizedUnc);
+    if (uncMatch?.[1]) {
+      const distro = uncMatch[1].trim();
+      if (!distro || isIgnoredWslDistro(distro)) continue;
+      const rest = (uncMatch[2] ?? '').replace(/^\/+|\/+$/g, '');
+      if (!rest) {
+        homes.push(...await enumerateWslDistroHomes(distro, entry));
+      } else if (await isDirectory(entry)) {
+        const leaf = path.posix.basename(rest);
+        homes.push({
+          distro,
+          userHome: entry,
+          ...(leaf ? { userLabel: leaf } : {}),
+        });
+      }
+      continue;
+    }
+
+    const fallbackDistro = path.basename(entry).trim() || 'WSL';
+    if (isIgnoredWslDistro(fallbackDistro)) continue;
+    if (await isDirectory(entry)) {
+      homes.push({ distro: fallbackDistro, userHome: entry });
+    }
+  }
+
+  return homes;
+};
+
+const resolveWslUserHomes = async (
+  ctx: DiscoveryContext,
+  hasConfiguredScanRoot: boolean,
+): Promise<WslUserHomeRoot[]> => {
+  if (process.env.AGENTSEC_DISABLE_WSL === '1') return [];
+
+  const rawOverride = process.env.AGENTSEC_WSL_ROOTS;
+  if (rawOverride !== undefined) {
+    if (!rawOverride.trim()) return [];
+    return parseConfiguredWslRoots(rawOverride);
+  }
+
+  if (hasConfiguredScanRoot || ctx.os !== 'win32') return [];
+
+  const runningDistros = await listRunningWslDistros();
+  const homes: WslUserHomeRoot[] = [];
+  for (const distro of runningDistros) {
+    const distroRoot = `\\\\wsl.localhost\\${distro}`;
+    homes.push(...await enumerateWslDistroHomes(distro, distroRoot));
+  }
+  return homes;
+};
+
+const discoverWslTargets = async (
+  ctx: DiscoveryContext,
+  seenCanonicalRoots: Set<string>,
+  hasConfiguredScanRoot: boolean,
+): Promise<InternalTarget[]> => {
+  const wslHomes = await resolveWslUserHomes(ctx, hasConfiguredScanRoot);
+  if (wslHomes.length === 0) return [];
+
+  const discovered: InternalTarget[] = [];
+  const seenWslHomes = new Set<string>();
+  const seenAdapterPerDistro = new Set<string>();
+
+  for (const homeEntry of wslHomes) {
+    let canonicalHome: string;
+    try {
+      canonicalHome = await resolveCanonicalPath(homeEntry.userHome);
+      if (!(await isDirectory(canonicalHome))) continue;
+    } catch {
+      continue;
+    }
+
+    const homeKey = canonicalHome.toLowerCase();
+    if (seenWslHomes.has(homeKey)) continue;
+    seenWslHomes.add(homeKey);
+
+    const wslCtx: DiscoveryContext = {
+      userHome: canonicalHome,
+      os: 'linux',
+      appData: undefined,
+      localAppData: undefined,
+      xdgConfig: path.join(canonicalHome, '.config'),
+      xdgData: path.join(canonicalHome, '.local', 'share'),
+      macAppSupport: path.join(canonicalHome, 'Library', 'Application Support'),
+    };
+
+    for (const adapter of adapters) {
+      const locations = adapter.candidates?.(wslCtx) ?? [];
+      for (const location of locations) {
+        if (!(await satisfiesCandidateRequirements(location))) continue;
+        try {
+          const distroAdapterKey = `${homeEntry.distro.toLowerCase()}::${adapter.id}`;
+          const suffix = seenAdapterPerDistro.has(distroAdapterKey) && homeEntry.userLabel
+            ? `WSL · ${homeEntry.distro} · ${homeEntry.userLabel}`
+            : `WSL · ${homeEntry.distro}`;
+          const target = await registerTarget(location.rootPath, {
+            ...(location.companionFiles ? { companionFiles: location.companionFiles } : {}),
+            ...(location.additionalRoots ? { additionalRoots: location.additionalRoots } : {}),
+            ...(location.excludedSubpaths ? { excludedSubpaths: location.excludedSubpaths } : {}),
+            displaySuffix: suffix,
+          });
+          const canonicalKey = target.rootPath.toLowerCase();
+          if (seenCanonicalRoots.has(canonicalKey)) break;
+          seenCanonicalRoots.add(canonicalKey);
+          seenAdapterPerDistro.add(distroAdapterKey);
+          for (const extra of target.additionalRoots ?? []) {
+            seenCanonicalRoots.add(extra.rootPath.toLowerCase());
+          }
+          discovered.push(target);
+          break;
+        } catch {
+          // Ignore broken WSL candidate paths and try next fallback location for this adapter.
+        }
+      }
+    }
+
+    const heuristicRoots = await discoverHeuristicRoots(wslCtx, seenCanonicalRoots);
+    for (const heuristicRoot of heuristicRoots) {
+      const key = heuristicRoot.toLowerCase();
+      if (seenCanonicalRoots.has(key)) continue;
+      try {
+        const target = await registerTarget(heuristicRoot, {
+          displaySuffix: `WSL · ${homeEntry.distro}`,
+        });
+        seenCanonicalRoots.add(key);
+        discovered.push(target);
+      } catch {
+        // Ignore transient filesystem errors during WSL heuristic scan.
+      }
+    }
+  }
+
+  return discovered;
+};
+
 export async function discoverTargets(): Promise<InternalTarget[]> {
   const configured = process.env.AGENTSEC_SCAN_ROOT?.split(path.delimiter).filter(Boolean) ?? [];
   if (configured.length > 0) {
@@ -1281,11 +1563,18 @@ export async function discoverTargets(): Promise<InternalTarget[]> {
       const projectRoots = await discoverProjectWorkspaces(ctx, seen);
       for (const projectRoot of projectRoots) {
         try {
-          discovered.push(await registerTarget(projectRoot, { isProjectWorkspace: true }));
+          const target = await registerTarget(projectRoot, { isProjectWorkspace: true });
+          seen.add(target.rootPath.toLowerCase());
+          discovered.push(target);
         } catch {
           // Ignore inaccessible project workspace.
         }
       }
+    }
+    if (process.env.AGENTSEC_WSL_ROOTS) {
+      const ctx = buildDiscoveryContext();
+      const wslTargets = await discoverWslTargets(ctx, seen, true);
+      discovered.push(...wslTargets);
     }
     return discovered;
   }
@@ -1330,6 +1619,9 @@ export async function discoverTargets(): Promise<InternalTarget[]> {
       // Ignore transient filesystem errors during heuristic scan.
     }
   }
+
+  const wslTargets = await discoverWslTargets(ctx, seenCanonicalRoots, false);
+  discovered.push(...wslTargets);
 
   // Project workspaces are only included when explicitly configured via AGENTSEC_PROJECT_ROOTS
   // or AGENTSEC_DISCOVER_RECENT_PROJECTS=1 (or manually added via "添加目录").

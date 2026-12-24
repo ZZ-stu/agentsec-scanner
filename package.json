@@ -7,6 +7,7 @@
   "main": ".vite/build/main.js",
   "scripts": {
     "start": "npm run build:worker && electron-forge start",
+    "cli": "node dist-worker/cli.cjs",
     "dev:web": "vite --config vite.renderer.config.mts",
     "test:traversal": "vite build --config vite.traversal.config.mts && node dist-traversal/traversal-test.cjs",
     "typecheck": "vue-tsc --noEmit -p tsconfig.json",

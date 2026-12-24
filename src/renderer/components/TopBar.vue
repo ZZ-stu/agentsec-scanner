@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Monitor, Moon, Search, SlidersHorizontal, Sun, X } from '@lucide/vue';
+import { Monitor, Moon, Search, Sun, X } from '@lucide/vue';
 import { onBeforeUnmount, onMounted, ref } from 'vue';
 import type { ThemeMode } from '../composables/use-scanner';
 
@@ -14,7 +14,6 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:modelValue': [value: string];
   'set-theme': [mode: ThemeMode];
-  'open-config': [];
 }>();
 const searchInput = ref<HTMLInputElement>();
 
@@ -42,17 +41,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', focusShortcut));
   <header class="top-bar">
     <div class="top-strip-left">
       <span class="top-strip-title">{{ pageTitle }}</span>
-      <button
-        type="button"
+      <span
         class="policy-status-pill"
         :class="{ enhanced: (enabledOptionCount ?? 0) > 0 }"
-        :title="(enabledOptionCount ?? 0) > 0 ? `已开启 ${enabledOptionCount} 项高级检测，点击配置扫描策略` : '当前为纯本地离线只读模式，点击配置高级检测'"
-        @click="emit('open-config')"
+        :title="(enabledOptionCount ?? 0) > 0 ? `当前已开启 ${enabledOptionCount} 项增强检测（可在左下角「设置」中调整）` : '当前为纯本地离线只读模式（可在左下角「设置」中调整）'"
       >
-        <SlidersHorizontal v-if="(enabledOptionCount ?? 0) > 0" :size="12" />
-        <span v-else class="live-shield-dot" aria-hidden="true" />
-        <span>{{ (enabledOptionCount ?? 0) > 0 ? `增强扫描 (${enabledOptionCount})` : '离线保护中' }}</span>
-      </button>
+        <span class="live-shield-dot" :class="{ enhanced: (enabledOptionCount ?? 0) > 0 }" aria-hidden="true" />
+        <span>{{ (enabledOptionCount ?? 0) > 0 ? `增强模式 · ${enabledOptionCount} 项` : '纯本地离线' }}</span>
+      </span>
     </div>
 
     <div class="top-strip-right">

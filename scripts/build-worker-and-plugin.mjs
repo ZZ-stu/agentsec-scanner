@@ -25,6 +25,11 @@ await build({
 
 await build({
   root: repoRoot,
+  configFile: path.join(repoRoot, 'vite.cli.config.mts'),
+});
+
+await build({
+  root: repoRoot,
   configFile: path.join(repoRoot, 'vite.deep-plugin.config.mts'),
 });
 
