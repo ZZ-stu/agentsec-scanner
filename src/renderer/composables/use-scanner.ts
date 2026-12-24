@@ -535,7 +535,7 @@ export function useScanner() {
     scanOptions.includeSessionContext = false;
     scanOptions.probeLiveMcpState = false;
     scanOptions.includeInstalledExtensions = false;
-    showNotice('已恢复默认纯离线标准扫描策略。');
+    showNotice('已恢复默认标准扫描设置。');
   };
 
   const probeOllama = async (): Promise<void> => {
@@ -797,7 +797,7 @@ export function useScanner() {
           sarif: 'SARIF 2.1.0',
           json: 'JSON 结构化',
         };
-        showNotice(`已导出 ${formatLabel[format]} 安全报告${redactPaths ? '（已自动脱敏本机路径）' : ''}。`);
+        showNotice(`已导出 ${formatLabel[format]} 安全报告${redactPaths ? '（已自动隐藏本机路径）' : ''}。`);
       }
     } catch (reason) {
       error.value = toMessage(reason);
@@ -984,7 +984,7 @@ export function useScanner() {
       resultsByTarget[updated.target.id] = updated;
       updateTargetTimestamp(updated.target.id, updated.target.lastScanAt);
       lastFixFeedback.value = null;
-      showNotice('已确认组件更新并刷新安全基线。');
+      showNotice('已确认为正常更新，后续不再就此项重复提醒。');
     } catch (reason) {
       error.value = toMessage(reason);
     } finally {

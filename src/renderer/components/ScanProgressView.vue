@@ -2,14 +2,16 @@
 import { CheckCircle2, Clock3, Cpu, Database, FileCheck2, FolderSearch, LockKeyhole, Network, Settings2 } from '@lucide/vue';
 import type { ScanProgressEvent, TargetSummary } from '../../shared/contracts';
 import type { BatchScanState } from '../composables/use-scanner';
+import { useAnimatedNumber } from '../utils/use-animated-number';
 import AgentAvatar from './AgentAvatar.vue';
 
-defineProps<{
+const props = defineProps<{
   progress: ScanProgressEvent;
   target: TargetSummary | undefined;
   batch?: BatchScanState;
 }>();
 const emit = defineEmits<{ cancel: [] }>();
+const animatedPercent = useAnimatedNumber(() => props.progress.percent, { duration: 240, startFromZero: true });
 
 const stages = [
   { label: '目录与文件清点', detail: '扫描相关目录、识别配置文件与依赖清单', icon: FolderSearch, threshold: 15 },
@@ -32,15 +34,17 @@ const stageState = (percent: number, index: number): 'done' | 'active' | 'pendin
   <section class="scan-view">
     <header class="page-header scan-header">
       <div class="scan-header-title">
-        <AgentAvatar :name="batch?.currentTargetName || target?.name || 'AI'" :adapter-id="target?.adapterId" size="lg" />
+        <span class="scan-avatar-aura">
+          <AgentAvatar :name="batch?.currentTargetName || target?.name || 'AI'" :adapter-id="target?.adapterId" size="lg" />
+        </span>
         <div>
-          <h1>{{ batch?.active ? '正在批量扫描本机应用' : '正在进行本地安全扫描' }}</h1>
+          <h1>{{ batch?.active ? '正在批量扫描本机应用' : '正在进行安全体检' }}</h1>
           <p>
             <template v-if="batch?.active">
               进度 {{ batch.currentIndex }} / {{ batch.total }} · 当前：{{ batch.currentTargetName || target?.name || '智能体' }}
             </template>
             <template v-else>
-              {{ target?.name ?? '智能体' }} · 正在进行本地安全检查
+              {{ target?.name ?? '智能体' }} · 正在全面检查配置与扩展安全
             </template>
           </p>
         </div>
@@ -52,11 +56,11 @@ const stageState = (percent: number, index: number): 'done' | 'active' | 'pendin
     </header>
 
     <div class="scan-summary">
-      <div class="progress-number"><span>总体进度</span><p><b>{{ progress.percent }}</b><small>%</small></p></div>
+      <div class="progress-number"><span>总体进度</span><p><b>{{ animatedPercent ?? progress.percent }}</b><small>%</small></p></div>
       <div class="progress-status">
         <span>当前步骤</span>
         <b>{{ progress.message }}</b>
-        <small>本地只读分析中，不会中断您正在使用的 AI 应用。</small>
+        <small>正在安全检查，不会影响您正常使用 AI 应用。</small>
       </div>
     </div>
 
@@ -70,7 +74,7 @@ const stageState = (percent: number, index: number): 'done' | 'active' | 'pendin
         <span class="task-name"><component :is="stage.icon" :size="17" /><b>{{ stage.label }}</b></span>
         <span>{{ stage.detail }}</span>
         <span class="task-state">
-          <CheckCircle2 v-if="stageState(progress.percent, index) === 'done'" :size="16" />
+          <CheckCircle2 v-if="stageState(progress.percent, index) === 'done'" class="stage-check-pop" :size="16" />
           <span v-else-if="stageState(progress.percent, index) === 'active'" class="status-dot busy" />
           <Clock3 v-else :size="15" />
           {{ stageState(progress.percent, index) === 'done' ? '已完成' : stageState(progress.percent, index) === 'active' ? '进行中' : '等待' }}
@@ -106,10 +110,10 @@ const stageState = (percent: number, index: number): 'done' | 'active' | 'pendin
     <div class="local-lock">
       <LockKeyhole :size="17" />
       <span>
-        <b>本地只读扫描 · 隐私零上传</b>
-        <small>所有检测均在本机完成，涉及敏感凭据的内容仅展示脱敏片段与位置信息。</small>
+        <b>隐私安全保障 · 数据不离开本机</b>
+        <small>所有检查均在您的电脑上完成，涉及敏感凭据的内容仅展示打码后的片段与位置。</small>
       </span>
-      <span class="lock-badge"><Database :size="13" />本地只读</span>
+      <span class="lock-badge"><Database :size="13" />隐私保护</span>
     </div>
   </section>
 </template>

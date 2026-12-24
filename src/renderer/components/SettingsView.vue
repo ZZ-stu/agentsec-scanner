@@ -144,10 +144,10 @@ const rulePackShort = computed(() =>
 
 const sections: Array<{ id: SettingsSection; label: string; desc: string }> = [
   { id: 'general', label: '常规与外观', desc: '主题、密度与过滤偏好' },
-  { id: 'engine', label: '扫描引擎与策略', desc: '扫描档位、增强项与 Ollama' },
-  { id: 'rules', label: '排除项与规则', desc: '白名单路径、排除应用与规则开关' },
-  { id: 'storage', label: '报告导出与数据', desc: '导出格式、脱敏、缓存与目录' },
-  { id: 'about', label: '关于与引擎自检', desc: '安全校验、离线模型与版本' },
+  { id: 'engine', label: '扫描与增强检测', desc: '扫描档位、高级项与 Ollama' },
+  { id: 'rules', label: '排除项与规则', desc: '排除目录、跳过应用与规则开关' },
+  { id: 'storage', label: '报告导出与数据', desc: '导出格式、隐私保护、缓存与目录' },
+  { id: 'about', label: '关于与安全状态', desc: '组件状态、版本与隐私说明' },
 ];
 
 const submitExclusion = (): void => {
@@ -168,7 +168,7 @@ const setMaxFileBytes = (bytes: number): void => emit('update-scan-option', 'max
     <header class="page-header">
       <div>
         <h1>设置中心</h1>
-        <p>管理外观主题、扫描档位、排除白名单、规则启停、报告导出与本地引擎自检，所有偏好仅存于本机。</p>
+        <p>管理外观主题、扫描档位、排除名单、规则开关、报告导出与组件状态，所有偏好仅存于本机。</p>
       </div>
     </header>
 
@@ -196,7 +196,8 @@ const setMaxFileBytes = (bytes: number): void => emit('update-scan-option', 'max
         </button>
       </nav>
 
-      <div class="settings-content">
+      <Transition name="panel-fade" mode="out-in">
+      <div :key="activeSection" class="settings-content">
         <!-- Section 1: General & Appearance -->
         <template v-if="activeSection === 'general'">
           <section class="settings-card">
@@ -321,7 +322,7 @@ const setMaxFileBytes = (bytes: number): void => emit('update-scan-option', 'max
             <label class="settings-row interactive">
               <div class="settings-row-info">
                 <b>启动时自动识别本机 AI 应用</b>
-                <span>打开客户端后自动执行一次本地只读宿主识别，无需手动点击「开始扫描」。</span>
+                <span>打开软件后自动识别已安装的 AI 应用，无需手动点击识别按钮。</span>
               </div>
               <input
                 type="checkbox"
@@ -333,8 +334,8 @@ const setMaxFileBytes = (bytes: number): void => emit('update-scan-option', 'max
 
             <label class="settings-row interactive">
               <div class="settings-row-info">
-                <b>选中风险时自动展开脱敏源码预览</b>
-                <span>在「风险与修复」双栏中切换条目时自动读取并高亮命中代码行。</span>
+                <b>选中风险时自动展开相关原文</b>
+                <span>在「风险与修复」中切换条目时自动展示并高亮对应代码行（敏感信息已隐藏）。</span>
               </div>
               <input
                 type="checkbox"
@@ -346,8 +347,8 @@ const setMaxFileBytes = (bytes: number): void => emit('update-scan-option', 'max
 
             <label class="settings-row interactive">
               <div class="settings-row-info">
-                <b>记住高级扫描策略与规则配置</b>
-                <span>持久化保存您的扫描档位、排除列表、规则开关与本机 Ollama 配置，重启软件后自动保留。</span>
+                <b>记住扫描设置与规则偏好</b>
+                <span>自动保存扫描档位、排除名单、规则开关与 Ollama 配置，下次打开继续生效。</span>
               </div>
               <input
                 type="checkbox"
@@ -390,7 +391,7 @@ const setMaxFileBytes = (bytes: number): void => emit('update-scan-option', 'max
                   <Zap :size="15" />
                   <b>快速体检</b>
                 </div>
-                <p>聚焦核心配置文件、MCP 清单、密钥与 SKILL.md 声明，跳过深度脚本分析，毫秒级出结果。</p>
+                <p>优先检查核心配置、密钥与扩展声明，跳过深层脚本扫描，几秒出结果。</p>
               </button>
 
               <button
@@ -405,7 +406,7 @@ const setMaxFileBytes = (bytes: number): void => emit('update-scan-option', 'max
                   <b>标准全检</b>
                   <span class="theme-rec-tag">推荐</span>
                 </div>
-                <p>纯离线全面检查配置文件、扩展脚本与恶意指令注入，兼顾速度与准确度。</p>
+                <p>全面检查配置文件、扩展脚本与异常指令，兼顾速度与准确度。</p>
               </button>
 
               <button
@@ -477,8 +478,8 @@ const setMaxFileBytes = (bytes: number): void => emit('update-scan-option', 'max
               <div class="settings-row-lead">
                 <span class="settings-icon-badge"><Cpu :size="16" /></span>
                 <div class="settings-row-info">
-                  <b>本地 Ollama 语义复核</b>
-                  <span>仅连接本机回环地址，对疑似提示词注入告警进行脱敏二次研判以进一步降误报。</span>
+                  <b>本机 Ollama 智能复核</b>
+                  <span>仅连接您电脑上运行的 Ollama，自动隐藏密钥后做二次复核以进一步减少误报。</span>
                 </div>
               </div>
               <input
@@ -495,7 +496,7 @@ const setMaxFileBytes = (bytes: number): void => emit('update-scan-option', 'max
                 <span class="settings-icon-badge"><Database :size="16" /></span>
                 <div class="settings-row-info">
                   <b>近期会话记录抽样检查</b>
-                  <span>按需抽样检查本地会话历史中的敏感凭据泄露风险（最多 200 个文件，结果自动脱敏）。</span>
+                  <span>按需抽样检查本地会话历史中的敏感凭据泄露风险（最多 200 个文件，结果自动隐藏密钥）。</span>
                 </div>
               </div>
               <input
@@ -512,7 +513,7 @@ const setMaxFileBytes = (bytes: number): void => emit('update-scan-option', 'max
                 <span class="settings-icon-badge"><Network :size="16" /></span>
                 <div class="settings-row-info">
                   <b>MCP 实际加载状态核验</b>
-                  <span>通过只读 CLI 命令核对宿主实际生效的 MCP 服务清单，不会启动任何第三方服务。</span>
+                  <span>核对应用实际已启用的 MCP 服务清单，不会启动任何第三方服务。</span>
                 </div>
               </div>
               <input
@@ -546,7 +547,7 @@ const setMaxFileBytes = (bytes: number): void => emit('update-scan-option', 'max
             <div class="settings-card-head">
               <div>
                 <h2>本机 Ollama 服务配置</h2>
-                <p>仅允许连接本机运行的 Ollama 服务（127.0.0.1），数据不会发送到外网。</p>
+                <p>仅连接您电脑上运行的 Ollama 服务，内容不会发送到外部服务器。</p>
               </div>
               <button
                 type="button"
@@ -661,7 +662,7 @@ const setMaxFileBytes = (bytes: number): void => emit('update-scan-option', 'max
             <div class="settings-card-head">
               <div>
                 <h2>批量扫描排除应用</h2>
-                <p>勾选的应用在点击「全部扫描」或「仅扫未检」时将自动跳过（仍可单独手动点重扫）。</p>
+                <p>勾选的应用在批量扫描时将自动跳过（仍可单独手动点重扫）。</p>
               </div>
               <span v-if="scanOptions.excludedTargetIds.length > 0" class="settings-nav-pill">
                 已排除 {{ scanOptions.excludedTargetIds.length }} 个
@@ -759,8 +760,8 @@ const setMaxFileBytes = (bytes: number): void => emit('update-scan-option', 'max
           <section class="settings-card">
             <div class="settings-card-head">
               <div>
-                <h2>报告导出偏好与隐私脱敏</h2>
-                <p>在「风险与修复」点击「导出报告」时将按以下默认格式与脱敏策略生成文件。</p>
+                <h2>报告导出与隐私保护</h2>
+                <p>在「风险与修复」点击「导出报告」时将按以下默认格式与隐私选项生成文件。</p>
               </div>
             </div>
 
@@ -821,7 +822,7 @@ const setMaxFileBytes = (bytes: number): void => emit('update-scan-option', 'max
 
             <label class="settings-row interactive">
               <div class="settings-row-info">
-                <b>导出报告时自动脱敏本机路径与用户名</b>
+                <b>导出时自动隐藏本机路径与用户名</b>
                 <span>将导出文件中的本机用户目录（如 C:\Users\用户名）自动替换为 &lt;HOME&gt;，分享报告不泄密。</span>
               </div>
               <input
@@ -871,15 +872,15 @@ const setMaxFileBytes = (bytes: number): void => emit('update-scan-option', 'max
           <section class="settings-card">
             <div class="settings-card-head">
               <div>
-                <h2>临时隐藏项与本地数据目录</h2>
-                <p>透明管理所有本地持久化数据；任何配置修改前均会在此目录创建自动备份。</p>
+                <h2>临时隐藏项与数据目录</h2>
+                <p>统一管理扫描缓存与自动备份文件；任何配置修改前均会在此目录创建备份。</p>
               </div>
             </div>
 
             <div class="settings-row">
               <div class="settings-row-info">
                 <b>临时隐藏的告警</b>
-                <span>当前共有 {{ suppressedCount }} 条在视图中临时隐藏的告警（不影响内容指纹信任名单）。</span>
+                <span>当前共有 {{ suppressedCount }} 条在视图中临时隐藏的告警（不影响受信任项目）。</span>
               </div>
               <button
                 type="button"
@@ -903,42 +904,42 @@ const setMaxFileBytes = (bytes: number): void => emit('update-scan-option', 'max
           </section>
         </template>
 
-        <!-- Section 5: About & Engine Diagnostics -->
+        <!-- Section 5: About & Security Status -->
         <template v-else>
           <section class="settings-card">
             <div class="settings-card-head">
               <div>
-                <h2>核心引擎运行自检</h2>
-                <p>实时检查本地检测引擎完整性、离线防注入模型与多语言代码分析组件状态。</p>
+                <h2>安全组件状态</h2>
+                <p>查看安全检测组件、内置防注入模型与代码分析模块的当前运行状态。</p>
               </div>
               <button type="button" class="secondary-action compact-action" :disabled="diagnosticsLoading" @click="emit('refresh-diagnostics')">
-                <RefreshCw :size="13" :class="{ spin: diagnosticsLoading }" />重新自检
+                <RefreshCw :size="13" :class="{ spin: diagnosticsLoading }" />重新检查
               </button>
             </div>
 
             <div class="diag-list">
               <div class="diag-row">
                 <div class="diag-main">
-                  <b>深度检测引擎完整性校验</b>
+                  <b>深度检测组件</b>
                   <span v-if="diagnostics?.deepPluginVerified">
-                    内置深度检测组件 v{{ diagnostics.deepPluginVersion }} · 数字签名与完整性校验正常
+                    内置深度检测组件 v{{ diagnostics.deepPluginVersion }} · 组件完整性正常
                   </span>
                   <span v-else>{{ diagnostics?.deepPluginError || '正在校验组件完整性…' }}</span>
                 </div>
                 <span class="diag-badge" :class="diagnostics?.deepPluginVerified ? 'ok' : 'warn'">
                   <CheckCircle2 v-if="diagnostics?.deepPluginVerified" :size="12" />
                   <Info v-else :size="12" />
-                  {{ diagnostics?.deepPluginVerified ? '校验通过' : '未启用' }}
+                  {{ diagnostics?.deepPluginVerified ? '运行正常' : '未启用' }}
                 </span>
               </div>
 
               <div class="diag-row">
                 <div class="diag-main">
-                  <b>本地语义防注入模型</b>
+                  <b>智能防注入模型</b>
                   <span v-if="diagnostics?.onnxAvailable">
-                    已安装（{{ formatBytes(diagnostics.onnxModelBytes) }} · 纯本地离线推理）
+                    已内置（{{ formatBytes(diagnostics.onnxModelBytes) }} · 无需联网）
                   </span>
-                  <span v-else>未安装本地语义模型（基础安全检测仍正常运行）</span>
+                  <span v-else>未安装智能防注入模型（基础安全检测仍正常运行）</span>
                 </div>
                 <span class="diag-badge" :class="diagnostics?.onnxAvailable ? 'ok' : 'warn'">
                   <CheckCircle2 v-if="diagnostics?.onnxAvailable" :size="12" />
@@ -949,7 +950,7 @@ const setMaxFileBytes = (bytes: number): void => emit('update-scan-option', 'max
 
               <div class="diag-row">
                 <div class="diag-main">
-                  <b>多语言语法解析器</b>
+                  <b>代码分析组件</b>
                   <span>{{ (diagnostics?.treeSitterLanguages ?? ['Python', 'JavaScript', 'TypeScript', 'TSX', 'Bash']).join(' · ') }}</span>
                 </div>
                 <span class="diag-badge ok"><CheckCircle2 :size="12" />5 语种就绪</span>
@@ -957,10 +958,10 @@ const setMaxFileBytes = (bytes: number): void => emit('update-scan-option', 'max
 
               <div class="diag-row">
                 <div class="diag-main">
-                  <b>客户端与规则包版本</b>
+                  <b>客户端与规则库版本</b>
                   <span>AgentSec Scanner <code>{{ APP_VERSION_TAG }}</code> · 安全规则库 <code>{{ rulePackShort }}</code></span>
                 </div>
-                <span class="diag-badge neutral"><SlidersHorizontal :size="12" />纯本地只读</span>
+                <span class="diag-badge neutral"><SlidersHorizontal :size="12" />运行正常</span>
               </div>
             </div>
           </section>
@@ -968,16 +969,16 @@ const setMaxFileBytes = (bytes: number): void => emit('update-scan-option', 'max
           <section class="settings-card">
             <div class="settings-card-head">
               <div>
-                <h2>隐私与本地安全承诺</h2>
-                <p>面向个人与团队的纯本地桌面安全保护，所有体检与修复全程受控可逆。</p>
+                <h2>隐私与安全承诺</h2>
+                <p>所有检测与修复均在您的电脑上完成，每一步修改清晰可见、随时可撤回。</p>
               </div>
             </div>
             <div class="privacy-pillars">
               <div class="privacy-pillar">
                 <span class="privacy-pillar-icon"><ShieldCheck :size="15" /></span>
                 <div>
-                  <b>默认纯离线运行</b>
-                  <span>扫描与修复均在本机完成，不向外部上传配置文件、对话内容或访问密钥。</span>
+                  <b>数据不离开本机</b>
+                  <span>扫描与修复均在您的电脑上完成，不向外部上传配置文件、对话内容或访问密钥。</span>
                 </div>
               </div>
               <div class="privacy-pillar">
@@ -990,14 +991,15 @@ const setMaxFileBytes = (bytes: number): void => emit('update-scan-option', 'max
               <div class="privacy-pillar">
                 <span class="privacy-pillar-icon"><Eye :size="15" /></span>
                 <div>
-                  <b>敏感信息自动脱敏</b>
-                  <span>预览风险原文与导出报告时自动隐藏密钥与本地路径，避免敏感信息二次泄露。</span>
+                  <b>自动隐藏密钥与隐私</b>
+                  <span>预览风险原文与导出报告时自动隐藏密钥与本机路径，避免敏感信息二次泄露。</span>
                 </div>
               </div>
             </div>
           </section>
         </template>
       </div>
+      </Transition>
     </div>
   </section>
 </template>

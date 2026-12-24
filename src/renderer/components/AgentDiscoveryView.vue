@@ -19,6 +19,7 @@ import {
   type AgentGroupKey,
 } from '../utils/agent-taxonomy';
 import { computeSecurityScore, hasSubstantiveCoverageGap, summarizeEffectiveRisks } from '../utils/score';
+import { useAnimatedNumber } from '../utils/use-animated-number';
 import AgentAvatar from './AgentAvatar.vue';
 
 const props = defineProps<{
@@ -192,10 +193,18 @@ const heroTone = computed<'idle' | 'high' | 'medium' | 'clean'>(() => {
 });
 
 const HERO_RING_CIRCUMFERENCE = 2 * Math.PI * 26;
+const animatedAvgScore = useAnimatedNumber(() => postureStats.value.avgScore, { duration: 480, startFromZero: true });
+const animatedHighFindings = useAnimatedNumber(() => postureStats.value.highFindings, { duration: 380, startFromZero: true });
+const animatedActionableFixes = useAnimatedNumber(() => postureStats.value.actionableFixes, { duration: 380, startFromZero: true });
+const animatedScanned = useAnimatedNumber(() => postureStats.value.scanned, { duration: 340, startFromZero: true });
+
 const heroGaugeOffset = computed(() => {
-  const score = postureStats.value.avgScore ?? 0;
+  const score = animatedAvgScore.value ?? 0;
   return HERO_RING_CIRCUMFERENCE * (1 - Math.max(0, Math.min(100, score)) / 100);
 });
+
+const riskBarPct = (count: number, total: number): string =>
+  `${Math.max(8, Math.round((count / Math.max(1, total)) * 100))}%`;
 
 const heroHeadline = computed(() => {
   const s = postureStats.value;
@@ -258,7 +267,7 @@ const visibleGroupChips = computed(() =>
 
       <div class="radar-copy" :role="busy ? 'status' : undefined" aria-live="polite">
         <h2>{{ busy ? '正在识别本机已安装的 AI 应用' : '发现本机已安装的 AI 智能体' }}</h2>
-        <p>{{ busy ? '正在检查常见 AI 编程工具、桌面客户端、Skill 扩展与 MCP 服务目录…' : '自动识别本机 AI 工具的配置、Skill 扩展与 MCP 服务，全程纯离线运行，不读取聊天记录与密钥。' }}</p>
+        <p>{{ busy ? '正在检查常见 AI 编程工具、桌面客户端、Skill 扩展与 MCP 服务目录…' : '自动识别本机 AI 工具的配置、Skill 扩展与 MCP 服务，所有检查均在您的电脑上完成，不读取聊天记录与个人密钥。' }}</p>
       </div>
 
       <button v-if="!busy" class="primary-action radar-action" type="button" @click="emit('scan')">
@@ -293,8 +302,8 @@ const visibleGroupChips = computed(() =>
               />
             </svg>
             <div class="hero-gauge-center">
-              <strong>{{ postureStats.avgScore === null ? '—' : postureStats.avgScore }}</strong>
-              <small>{{ postureStats.avgScore === null ? '待检' : '分' }}</small>
+              <strong>{{ animatedAvgScore === null ? '—' : animatedAvgScore }}</strong>
+              <small>{{ animatedAvgScore === null ? '待检' : '分' }}</small>
             </div>
           </div>
 
@@ -311,15 +320,15 @@ const visibleGroupChips = computed(() =>
                 @click="activeGroup = activeGroup === 'risky' ? 'all' : 'risky'"
               >
                 <span>高危待办</span>
-                <strong>{{ postureStats.highFindings }}<small> 项</small></strong>
+                <strong>{{ animatedHighFindings ?? 0 }}<small> 项</small></strong>
               </button>
               <div class="hero-metric-tile kpi-clean" :class="{ clean: postureStats.actionableFixes > 0 }">
                 <span>可一键修复</span>
-                <strong>{{ postureStats.actionableFixes }}<small> 项</small></strong>
+                <strong>{{ animatedActionableFixes ?? 0 }}<small> 项</small></strong>
               </div>
               <div class="hero-metric-tile kpi-primary">
                 <span>已体检</span>
-                <strong>{{ postureStats.scanned }}<small>/{{ targets.length }}</small></strong>
+                <strong>{{ animatedScanned ?? 0 }}<small>/{{ targets.length }}</small></strong>
               </div>
             </div>
           </div>
@@ -469,13 +478,32 @@ const visibleGroupChips = computed(() =>
               <span v-else class="asset-state"><span class="status-dot" />未扫描</span>
             </span>
 
-            <span>
+            <span class="risk-dist-cell">
               <template v-if="resultsByTarget[target.id] && effectiveForTarget(target.id)">
-                <div v-if="effectiveForTarget(target.id)!.total > 0" class="sev-mini-pills">
-                  <span v-if="effectiveForTarget(target.id)!.high > 0" class="sev-mini-pill high">{{ effectiveForTarget(target.id)!.high }} 高</span>
-                  <span v-if="effectiveForTarget(target.id)!.medium > 0" class="sev-mini-pill medium">{{ effectiveForTarget(target.id)!.medium }} 中</span>
-                  <span v-if="effectiveForTarget(target.id)!.low > 0" class="sev-mini-pill low">{{ effectiveForTarget(target.id)!.low }} 低</span>
-                </div>
+                <template v-if="effectiveForTarget(target.id)!.total > 0">
+                  <div class="sev-mini-pills">
+                    <span v-if="effectiveForTarget(target.id)!.high > 0" class="sev-mini-pill high">{{ effectiveForTarget(target.id)!.high }} 高</span>
+                    <span v-if="effectiveForTarget(target.id)!.medium > 0" class="sev-mini-pill medium">{{ effectiveForTarget(target.id)!.medium }} 中</span>
+                    <span v-if="effectiveForTarget(target.id)!.low > 0" class="sev-mini-pill low">{{ effectiveForTarget(target.id)!.low }} 低</span>
+                  </div>
+                  <div class="risk-mini-bar" aria-hidden="true">
+                    <span
+                      v-if="effectiveForTarget(target.id)!.high > 0"
+                      class="risk-mini-seg high"
+                      :style="{ width: riskBarPct(effectiveForTarget(target.id)!.high, effectiveForTarget(target.id)!.total) }"
+                    />
+                    <span
+                      v-if="effectiveForTarget(target.id)!.medium > 0"
+                      class="risk-mini-seg medium"
+                      :style="{ width: riskBarPct(effectiveForTarget(target.id)!.medium, effectiveForTarget(target.id)!.total) }"
+                    />
+                    <span
+                      v-if="effectiveForTarget(target.id)!.low > 0"
+                      class="risk-mini-seg low"
+                      :style="{ width: riskBarPct(effectiveForTarget(target.id)!.low, effectiveForTarget(target.id)!.total) }"
+                    />
+                  </div>
+                </template>
                 <span v-else-if="hasSubstantiveCoverageGap(resultsByTarget[target.id]!)" class="posture-badge medium">部分覆盖</span>
                 <span v-else-if="resultsByTarget[target.id]!.filesScanned === 0" class="mono-cell">—</span>
                 <span v-else class="posture-badge clean"><CheckCircle2 :size="12" />安全</span>

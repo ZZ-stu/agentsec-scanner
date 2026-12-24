@@ -139,7 +139,7 @@ const handlePurgeClick = (item: QuarantineItem): void => {
     <header class="page-header">
       <div>
         <h1>隔离与恢复中心</h1>
-        <p>统一管理隔离区文件、内容指纹信任名单，以及支持一键撤销的历史修复操作。</p>
+        <p>统一管理隔离文件、受信任项目，以及支持一键撤销的历史修复记录。</p>
       </div>
     </header>
 
@@ -203,7 +203,8 @@ const handlePurgeClick = (item: QuarantineItem): void => {
     </div>
 
     <!-- Tab 1: Quarantine Zone -->
-    <div v-if="activeTab === 'quarantine'" class="history-table">
+    <Transition name="panel-fade" mode="out-in">
+    <div v-if="activeTab === 'quarantine'" key="hist-quarantine" class="history-table">
       <div class="section-toolbar">
         <div>
           <h2>本地隔离区</h2>
@@ -275,7 +276,7 @@ const handlePurgeClick = (item: QuarantineItem): void => {
     </div>
 
     <!-- Tab 2: Fingerprint Trust Zone -->
-    <div v-else-if="activeTab === 'trust'" class="history-table">
+    <div v-else-if="activeTab === 'trust'" key="hist-trust" class="history-table">
       <div class="section-toolbar">
         <div>
           <h2>信任名单（防篡改保护）</h2>
@@ -331,7 +332,7 @@ const handlePurgeClick = (item: QuarantineItem): void => {
     </div>
 
     <!-- Tab 3: Remediation Transactions -->
-    <div v-else-if="activeTab === 'remediations'" class="history-table">
+    <div v-else-if="activeTab === 'remediations'" key="hist-remediations" class="history-table">
       <div class="section-toolbar">
         <div><h2>修复与回滚记录</h2><span>共 {{ filteredHistory.length }} 条</span></div>
         <span v-if="query" class="filter-note">已按“{{ query }}”筛选</span>
@@ -354,7 +355,7 @@ const handlePurgeClick = (item: QuarantineItem): void => {
     </div>
 
     <!-- Tab 4: Scan History -->
-    <div v-else class="history-table">
+    <div v-else key="hist-scans" class="history-table">
       <div class="section-toolbar">
         <div><h2>历史安全报告（保留最近 40 份）</h2><span>{{ filteredScans.length }} 份</span></div>
         <span v-if="query" class="filter-note">已按“{{ query }}”筛选</span>
@@ -395,5 +396,6 @@ const handlePurgeClick = (item: QuarantineItem): void => {
         </article>
       </template>
     </div>
+    </Transition>
   </section>
 </template>

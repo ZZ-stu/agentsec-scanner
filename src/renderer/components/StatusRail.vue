@@ -92,7 +92,7 @@ const badgeForTarget = (targetId: string): { text: string; tone: 'high' | 'mediu
         <span class="top-brand-mark"><ShieldCheck :size="17" stroke-width="2.3" /></span>
         <span class="rail-brand-copy">
           <b>AgentSec</b>
-          <small>本地安全工作台</small>
+          <small>AI 安全中心</small>
         </span>
       </button>
     </div>
@@ -166,10 +166,10 @@ const badgeForTarget = (targetId: string): { text: string; tone: 'high' | 'mediu
           <div class="rail-guard-card">
             <div class="rail-guard-head">
               <span class="status-dot" :class="{ busy }" />
-              <b>{{ busy ? '正在执行安全检查…' : '本地安全引擎就绪' }}</b>
+              <b>{{ busy ? '正在执行安全检查…' : '安全引擎就绪' }}</b>
             </div>
             <p class="rail-guard-desc">
-              纯离线本地检测，仅检查配置与扩展文件，不上传任何隐私数据。
+              仅检查应用配置与扩展文件，隐私数据不离开本机。
             </p>
             <div v-if="targets.length > 0" class="rail-guard-metric">
               <span>已覆盖应用</span>
@@ -178,7 +178,7 @@ const badgeForTarget = (targetId: string): { text: string; tone: 'high' | 'mediu
             <div class="rail-guard-foot">
               <span>规则库 {{ rulePackShort }}</span>
               <span class="rail-mode-tag" :class="{ enhanced: (enabledOptionCount ?? 0) > 0 }">
-                {{ (enabledOptionCount ?? 0) > 0 ? `增强 +${enabledOptionCount}` : '离线只读' }}
+                {{ (enabledOptionCount ?? 0) > 0 ? `增强 +${enabledOptionCount}` : '标准模式' }}
               </span>
             </div>
           </div>

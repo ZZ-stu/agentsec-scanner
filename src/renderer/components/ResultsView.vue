@@ -6,6 +6,8 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   CircleAlert,
   Copy,
   CornerUpLeft,
@@ -46,6 +48,8 @@ import {
   isPlatformNotApplicableDegradation,
   isStandaloneCapabilityNotice,
 } from '../utils/score';
+import { highlightCodeLine } from '../utils/code-highlight';
+import { useAnimatedNumber } from '../utils/use-animated-number';
 import AgentAvatar from './AgentAvatar.vue';
 
 const props = defineProps<{
@@ -426,9 +430,15 @@ const heroBannerTone = computed<'tone-idle' | 'tone-high' | 'tone-medium' | 'ton
   return 'tone-clean';
 });
 
+const animatedScore = useAnimatedNumber(
+  () => (isEmptyScan.value ? null : securityScore.value),
+  { duration: 480, startFromZero: true },
+);
+
 const scoreDashOffset = computed(() => {
   const circumference = 2 * Math.PI * 20;
-  return circumference * (1 - securityScore.value / 100);
+  const val = animatedScore.value ?? 0;
+  return circumference * (1 - Math.max(0, Math.min(100, val)) / 100);
 });
 
 const headerTitle = computed(() => {
@@ -575,13 +585,13 @@ const ensureGroupExpandedForFinding = (finding: Finding): void => {
   }
 };
 
-const allGroupsCollapsed = computed(() =>
+const allGroupsExpanded = computed(() =>
   collapsibleGroups.value.length > 0
-  && collapsibleGroups.value.every((g) => !expandedGroups.value[g.key]),
+  && collapsibleGroups.value.every((g) => Boolean(expandedGroups.value[g.key])),
 );
 
 const toggleAllGroups = (): void => {
-  const expand = allGroupsCollapsed.value;
+  const expand = !allGroupsExpanded.value;
   const next: Record<string, boolean> = { ...expandedGroups.value };
   for (const g of collapsibleGroups.value) next[g.key] = expand;
   expandedGroups.value = next;
@@ -660,7 +670,7 @@ watch(
               :stroke-dashoffset="scoreDashOffset"
             />
           </svg>
-          <span class="score-ring-num">{{ isEmptyScan ? '—' : securityScore }}</span>
+          <span class="score-ring-num">{{ isEmptyScan ? '—' : (animatedScore ?? securityScore) }}</span>
         </div>
         <div class="hero-copy-stack">
           <div class="hero-title-row">
@@ -770,7 +780,7 @@ watch(
           <BarChart3 :size="14" />风险分类 <span>{{ owaspBreakdown.length }}</span>
         </button>
         <button type="button" class="result-tab" :class="{ active: activeTab === 'engines' }" @click="activeTab = 'engines'">
-          <Cpu :size="14" />检测引擎 <span>{{ result.coverage.analyzers.length }}</span>
+          <Cpu :size="14" />检查明细 <span>{{ result.coverage.analyzers.length }}</span>
         </button>
       </div>
 
@@ -869,7 +879,8 @@ watch(
     </div>
 
     <!-- Tab 1: Master-Detail Split Triage Console -->
-    <div v-if="activeTab === 'findings'" class="triage-split-layout">
+    <Transition name="panel-fade" mode="out-in">
+    <div v-if="activeTab === 'findings'" key="tab-findings" class="triage-split-layout">
       <div class="triage-master-pane">
         <div class="triage-pane-head">
           <span>
@@ -883,20 +894,25 @@ watch(
           </span>
           <div class="triage-pane-actions">
             <button
-              v-if="collapsibleGroups.length > 0"
+              v-if="collapsibleGroups.length >= 2"
               type="button"
-              class="link-btn"
+              class="pane-ghost-btn"
+              :title="allGroupsExpanded ? '收起全部合并告警分组' : `展开全部 ${collapsibleGroups.length} 个合并告警分组`"
               @click="toggleAllGroups"
             >
-              {{ allGroupsCollapsed ? '全部展开' : '全部折叠' }}
+              <ChevronsDownUp v-if="allGroupsExpanded" :size="13" />
+              <ChevronsUpDown v-else :size="13" />
+              <span>{{ allGroupsExpanded ? '收起分组' : '展开分组' }}</span>
             </button>
             <button
               v-if="severityFilter !== 'all' || categoryFilter !== 'all' || owaspFilter"
               type="button"
-              class="link-btn"
+              class="pane-ghost-btn accent"
+              title="清除当前筛选条件"
               @click="severityFilter = 'all'; categoryFilter = 'all'; owaspFilter = ''"
             >
-              重置筛选
+              <RotateCcw :size="12" />
+              <span>重置筛选</span>
             </button>
           </div>
         </div>
@@ -905,7 +921,7 @@ watch(
           <AlertTriangle v-if="isEmptyScan" :size="26" />
           <CheckCircle2 v-else :size="26" />
           <b>{{ isEmptyScan ? '未检查到任何有效文件' : severityFilter === 'suppressed' ? '暂无已隐藏的风险项' : '当前筛选下无匹配风险' }}</b>
-          <span>{{ isEmptyScan ? '目标目录为空或仅含临时缓存文件。' : '可切换上方筛选条件，或在「检测引擎」中查看完整检查明细。' }}</span>
+          <span>{{ isEmptyScan ? '目标目录为空或仅含临时缓存文件。' : '可切换上方筛选条件，或在「检查明细」中查看完整检查项目。' }}</span>
         </div>
 
         <div v-else class="triage-group-list">
@@ -953,11 +969,11 @@ watch(
                     <span v-if="group.hasFixable" class="triage-fix-badge" title="含可一键修复项"><Wrench :size="11" /></span>
                     <span class="group-count-pill">
                       {{ group.items.length }} 处
-                      <ChevronDown v-if="expandedGroups[group.key]" :size="13" />
-                      <ChevronRight v-else :size="13" />
+                      <ChevronRight class="chevron-twist" :size="13" />
                     </span>
                   </span>
                 </button>
+                <Transition name="accordion-slide">
                 <div v-if="expandedGroups[group.key]" class="triage-group-items">
                   <button
                     v-for="finding in group.items"
@@ -978,6 +994,7 @@ watch(
                     </span>
                   </button>
                 </div>
+                </Transition>
               </template>
             </div>
           </div>
@@ -1025,6 +1042,7 @@ watch(
                   >
                     <ShieldCheck :size="13" />信任 / 忽略 <ChevronDown :size="12" />
                   </button>
+                  <Transition name="dropdown-pop">
                   <div v-if="trustMenuOpen" class="trust-dropdown-menu" role="menu">
                     <button
                       v-if="canFingerprintTrust(selectedFinding)"
@@ -1065,6 +1083,7 @@ watch(
                       </span>
                     </button>
                   </div>
+                  </Transition>
                 </div>
               </div>
             </div>
@@ -1094,7 +1113,7 @@ watch(
                   v-if="isRugPullFinding(selectedFinding)"
                   type="button"
                   class="secondary-action advice-action-btn confirm-drift-btn"
-                  title="确认为本人主动升级或修改，刷新本地防篡改基线并重新扫描"
+                  title="确认为本人主动升级或修改，刷新记录并重新检查"
                   :disabled="busy"
                   @click="emit('confirm-drift', selectedFinding.id)"
                 >
@@ -1154,7 +1173,7 @@ watch(
               <div v-if="!previewCollapsed && activePreview && activePreview.findingId === selectedFinding.id" class="code-preview-box">
                 <div class="code-preview-head">
                   <span>第 {{ activePreview.startLine }}–{{ activePreview.endLine }} 行 / 共 {{ activePreview.totalLines }} 行</span>
-                  <span v-if="activePreview.redacted" class="kind-tag">敏感信息已脱敏</span>
+                  <span v-if="activePreview.redacted" class="kind-tag">敏感信息已隐藏</span>
                 </div>
                 <div class="code-preview-lines" role="region" aria-label="告警原文上下文">
                   <div
@@ -1164,7 +1183,11 @@ watch(
                     :class="{ highlighted: line.highlighted }"
                   >
                     <span class="code-line-no">{{ line.lineNumber }}</span>
-                    <code class="code-line-text">{{ line.text || ' ' }}</code>
+                    <code class="code-line-text"><span
+                      v-for="(tok, tokIdx) in highlightCodeLine(line.text)"
+                      :key="tokIdx"
+                      :class="tok.kind === 'plain' ? undefined : `tok-${tok.kind}`"
+                    >{{ tok.text }}</span></code>
                   </div>
                 </div>
               </div>
@@ -1193,7 +1216,7 @@ watch(
     </div>
 
     <!-- Tab 1.5: Baseline 4-State Diff View -->
-    <div v-else-if="activeTab === 'diff' && result.diff" class="engine-matrix-panel">
+    <div v-else-if="activeTab === 'diff' && result.diff" key="tab-diff" class="engine-matrix-panel">
       <div class="section-toolbar">
         <div>
           <h2>较上次扫描变化</h2>
@@ -1235,49 +1258,49 @@ watch(
     </div>
 
     <!-- Tab 1.8: AI-BOM Sub-Agent & Extension Asset Inventory -->
-    <div v-else-if="activeTab === 'inventory'" class="engine-matrix-panel">
+    <div v-else-if="activeTab === 'inventory'" key="tab-inventory" class="engine-matrix-panel">
       <div class="section-toolbar">
         <div>
-          <h2>AI-BOM 应用资产与暴露面台账</h2>
+          <h2>应用组件与权限清册</h2>
           <span>
-            子代理 {{ inventoryAgents.length }} · 钩子 {{ inventoryHooks.length }} · MCP {{ mcpReconciliation.length }} · 扩展 {{ inventoryExtensions.length }} · 指令 {{ inventoryInstructions.length }} · 记忆库 {{ inventoryMemories.length }}
+            子代理 {{ inventoryAgents.length }} · 钩子 {{ inventoryHooks.length }} · MCP {{ mcpReconciliation.length }} · 扩展 {{ inventoryExtensions.length }} · 指令 {{ inventoryInstructions.length }} · 记忆数据 {{ inventoryMemories.length }}
           </span>
         </div>
-        <span class="mono-cell">自动区分配置声明与本地已扫描资产</span>
+        <span class="mono-cell">自动区分配置声明与本机已查组件</span>
       </div>
 
       <div class="aibom-exposure-overview">
         <div class="aibom-exposure-head">
-          <b>AI-BOM 资产暴露面概览</b>
-          <span>按执行控制权、提示上下文影响与数据供应链三层统计当前智能体攻击面</span>
+          <b>核心权限与组件概览</b>
+          <span>按执行权限、提示指令与数据依赖三个层级汇总风险影响范围</span>
         </div>
         <div class="aibom-tier-grid">
           <div class="aibom-tier-card tier-1">
             <div class="aibom-tier-top">
-              <span class="posture-badge high">Tier 1 · 高敏执行层</span>
+              <span class="posture-badge high">高权限执行组件</span>
               <strong>{{ exposureSummary.tier1ExecutionCount }}</strong>
             </div>
-            <p>启用中 MCP 服务、生命周期钩子 (Hooks) 与子代理定义，具备直接命令或外部工具调用边界。</p>
+            <p>已启用的 MCP 服务、自动触发脚本（Hook）与子代理定义，可直接调用系统命令或外部工具。</p>
           </div>
           <div class="aibom-tier-card tier-2">
             <div class="aibom-tier-top">
-              <span class="posture-badge medium">Tier 2 · 指令与扩展层</span>
+              <span class="posture-badge medium">指令与扩展组件</span>
               <strong>{{ exposureSummary.tier2InstructionExtensionCount }}</strong>
             </div>
-            <p>扩展 Skill、已声明/磁盘插件与规则指令文件（CLAUDE.md / .cursorrules 等），直接引导模型行为决策。</p>
+            <p>扩展 Skill、插件与规则提示词文件（如 CLAUDE.md / .cursorrules），直接影响智能体的行为决策。</p>
           </div>
           <div class="aibom-tier-card tier-3">
             <div class="aibom-tier-top">
-              <span class="posture-badge clean">Tier 3 · 数据与供应链层</span>
+              <span class="posture-badge clean">记忆与依赖组件</span>
               <strong>{{ exposureSummary.tier3DataSupplyChainCount }}</strong>
             </div>
-            <p>长期记忆文档、本地 SQLite 记忆库与第三方依赖清单文件，涉及上下文持久化与依赖供应链安全。</p>
+            <p>长期记忆文档、本地记忆数据库与第三方依赖清单，涉及上下文持久留存与外部组件安全。</p>
           </div>
         </div>
         <div v-if="exposureSummary.recommendations.length > 0" class="aibom-rec-box">
           <div class="aibom-rec-title">
             <AlertTriangle :size="14" />
-            <b>暴露面收敛建议（{{ exposureSummary.recommendations.length }}）</b>
+            <b>安全优化建议（{{ exposureSummary.recommendations.length }}）</b>
           </div>
           <ul class="aibom-rec-list">
             <li v-for="(rec, idx) in exposureSummary.recommendations" :key="idx">{{ rec }}</li>
@@ -1293,7 +1316,7 @@ watch(
           子代理权限 ({{ inventoryAgents.length }})
         </button>
         <button v-if="inventoryHooks.length > 0" type="button" class="filter-chip" :class="{ active: inventorySubTab === 'hooks' }" @click="inventorySubTab = 'hooks'">
-          生命周期钩子 ({{ inventoryHooks.length }})
+          自动触发脚本 ({{ inventoryHooks.length }})
         </button>
         <button v-if="mcpReconciliation.length > 0" type="button" class="filter-chip" :class="{ active: inventorySubTab === 'mcp' }" @click="inventorySubTab = 'mcp'">
           MCP 服务核验 ({{ mcpReconciliation.length }})
@@ -1302,10 +1325,10 @@ watch(
           扩展与 Skill ({{ inventoryExtensions.length }})
         </button>
         <button v-if="inventoryInstructions.length > 0" type="button" class="filter-chip" :class="{ active: inventorySubTab === 'instructions' }" @click="inventorySubTab = 'instructions'">
-          指令与规则文件 ({{ inventoryInstructions.length }})
+          规则与提示词 ({{ inventoryInstructions.length }})
         </button>
         <button v-if="inventoryMemories.length > 0" type="button" class="filter-chip" :class="{ active: inventorySubTab === 'memories' }" @click="inventorySubTab = 'memories'">
-          本地记忆库 ({{ inventoryMemories.length }})
+          记忆与历史数据 ({{ inventoryMemories.length }})
         </button>
         <button v-if="excludedExtensionAreas.length > 0" type="button" class="filter-chip" :class="{ active: inventorySubTab === 'excluded' }" @click="inventorySubTab = 'excluded'">
           未扫区域 ({{ excludedExtensionAreas.length }})
@@ -1343,7 +1366,7 @@ watch(
       </div>
 
       <div v-if="(inventorySubTab === 'all' || inventorySubTab === 'hooks') && inventoryHooks.length > 0" class="diff-section-block">
-        <h3 class="diff-section-title">生命周期钩子 (Hooks)（{{ inventoryHooks.length }}）</h3>
+        <h3 class="diff-section-title">自动触发脚本（Hook）（{{ inventoryHooks.length }}）</h3>
         <div class="inventory-card-grid">
           <article v-for="(hook, idx) in inventoryHooks" :key="`hook:${hook.relativePath}:${hook.event}:${idx}`" class="inventory-card">
             <div class="inventory-card-head">
@@ -1443,7 +1466,7 @@ watch(
       </div>
 
       <div v-if="(inventorySubTab === 'all' || inventorySubTab === 'instructions') && inventoryInstructions.length > 0" class="diff-section-block">
-        <h3 class="diff-section-title">指令与规则文件 (Instructions)（{{ inventoryInstructions.length }}）</h3>
+        <h3 class="diff-section-title">规则与提示词文件（{{ inventoryInstructions.length }}）</h3>
         <div class="inventory-card-grid">
           <article v-for="inst in inventoryInstructions" :key="`inst:${inst.relativePath}`" class="inventory-card">
             <div class="inventory-card-head">
@@ -1464,7 +1487,7 @@ watch(
       </div>
 
       <div v-if="(inventorySubTab === 'all' || inventorySubTab === 'memories') && inventoryMemories.length > 0" class="diff-section-block">
-        <h3 class="diff-section-title">本地记忆库 (Memories)（{{ inventoryMemories.length }}）</h3>
+        <h3 class="diff-section-title">记忆与历史数据（{{ inventoryMemories.length }}）</h3>
         <div class="inventory-card-grid">
           <article v-for="mem in inventoryMemories" :key="`mem:${mem.relativePath}`" class="inventory-card">
             <div class="inventory-card-head">
@@ -1472,7 +1495,7 @@ watch(
                 <b>{{ mem.name }}</b>
               </div>
               <span class="posture-badge" :class="mem.inspected ? 'clean' : 'medium'">
-                {{ mem.inspected ? '已只读检查' : '未解析内容' }}
+                {{ mem.inspected ? '已安全检查' : '未解析内容' }}
               </span>
             </div>
             <span class="inventory-card-path">{{ mem.relativePath }}</span>
@@ -1500,11 +1523,11 @@ watch(
     </div>
 
     <!-- Tab 2: OWASP Top 10 Distribution Chart -->
-    <div v-else-if="activeTab === 'owasp'" class="chart-card owasp-chart-panel">
+    <div v-else-if="activeTab === 'owasp'" key="tab-owasp" class="chart-card owasp-chart-panel">
       <div class="chart-card-head">
         <div>
-          <h2><BarChart3 :size="15" />安全风险分类（OWASP 标准）</h2>
-          <span>点击任意分类条目即可回到「风险清单」筛选对应风险</span>
+          <h2><BarChart3 :size="15" />风险类型分布</h2>
+          <span>参考 OWASP 安全分类标准，点击任意条目即可回到「风险清单」筛选对应风险</span>
         </div>
         <div class="chart-legend">
           <span><i class="legend-dot high" />高风险</span>
@@ -1520,7 +1543,7 @@ watch(
 
       <div v-else class="stacked-bar-list">
         <button
-          v-for="row in owaspBreakdown"
+          v-for="(row, rowIdx) in owaspBreakdown"
           :key="row.tag"
           type="button"
           class="stacked-bar-row"
@@ -1529,17 +1552,17 @@ watch(
         >
           <span class="stacked-bar-label wide">{{ row.tag }}</span>
           <span class="stacked-bar-track">
-            <span v-if="row.high > 0" class="bar-seg high" :style="{ width: `${row.highPct}%` }" />
-            <span v-if="row.medium > 0" class="bar-seg medium" :style="{ width: `${row.mediumPct}%` }" />
-            <span v-if="row.low > 0" class="bar-seg low" :style="{ width: `${row.lowPct}%` }" />
+            <span v-if="row.high > 0" class="bar-seg high" :style="{ width: `${row.highPct}%`, '--bar-delay': `${Math.min(rowIdx * 45, 360)}ms` }" />
+            <span v-if="row.medium > 0" class="bar-seg medium" :style="{ width: `${row.mediumPct}%`, '--bar-delay': `${Math.min(rowIdx * 45 + 35, 395)}ms` }" />
+            <span v-if="row.low > 0" class="bar-seg low" :style="{ width: `${row.lowPct}%`, '--bar-delay': `${Math.min(rowIdx * 45 + 70, 430)}ms` }" />
           </span>
-          <span class="stacked-bar-value"><b>{{ row.total }}</b></span>
+          <span class="stacked-bar-value"><b>{{ row.total }}</b><span class="owasp-drill-hint">筛选 →</span></span>
         </button>
       </div>
     </div>
 
-    <!-- Tab 3: 21-Analyzer Transparency Matrix -->
-    <div v-else class="engine-matrix-panel">
+    <!-- Tab 3: 27-Analyzer Transparency Matrix -->
+    <div v-else key="tab-engines" class="engine-matrix-panel">
       <div class="section-toolbar">
         <div>
           <h2>检测项明细</h2>
@@ -1588,6 +1611,7 @@ watch(
         </div>
       </div>
     </div>
+    </Transition>
   </section>
 </template>
 

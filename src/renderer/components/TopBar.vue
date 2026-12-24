@@ -44,10 +44,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', focusShortcut));
       <span
         class="policy-status-pill"
         :class="{ enhanced: (enabledOptionCount ?? 0) > 0 }"
-        :title="(enabledOptionCount ?? 0) > 0 ? `当前已开启 ${enabledOptionCount} 项增强检测（可在左下角「设置」中调整）` : '当前为纯本地离线只读模式（可在左下角「设置」中调整）'"
+        :title="(enabledOptionCount ?? 0) > 0 ? `当前已开启 ${enabledOptionCount} 项高级检测（可在左下角「设置」中调整）` : '安全防护运行中，数据不离开本机（可在左下角「设置」中调整）'"
       >
         <span class="live-shield-dot" :class="{ enhanced: (enabledOptionCount ?? 0) > 0 }" aria-hidden="true" />
-        <span>{{ (enabledOptionCount ?? 0) > 0 ? `增强模式 · ${enabledOptionCount} 项` : '纯本地离线' }}</span>
+        <span>{{ (enabledOptionCount ?? 0) > 0 ? `增强检测 · ${enabledOptionCount} 项` : '安全防护中' }}</span>
       </span>
     </div>
 

@@ -257,22 +257,26 @@ onBeforeUnmount(() => window.removeEventListener('keydown', handleGlobalKeydown)
         />
       </Transition>
 
-      <BatchRemediationModal
-        v-if="scanner.pendingBatch.value"
-        :preview="scanner.pendingBatch.value"
-        :busy="scanner.busy.value"
-        @close="scanner.closeBatchWizard"
-        @confirm="scanner.applyBatchSelection"
-      />
+      <Transition name="modal-pop">
+        <BatchRemediationModal
+          v-if="scanner.pendingBatch.value"
+          :preview="scanner.pendingBatch.value"
+          :busy="scanner.busy.value"
+          @close="scanner.closeBatchWizard"
+          @confirm="scanner.applyBatchSelection"
+        />
+      </Transition>
 
-      <div
-        v-if="scanner.pendingRemediation.value"
-        class="modal-backdrop"
-        role="dialog"
-        aria-modal="true"
-        :aria-label="`确认${scanner.pendingRemediation.value.actionLabel}`"
-        @click.self="() => { if (!scanner.busy.value) scanner.cancelRemediation(); }"
-      >
+      <Transition name="modal-pop" mode="out-in">
+        <div
+          v-if="scanner.pendingRemediation.value"
+          key="remediation-modal"
+          class="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          :aria-label="`确认${scanner.pendingRemediation.value.actionLabel}`"
+          @click.self="() => { if (!scanner.busy.value) scanner.cancelRemediation(); }"
+        >
         <div class="modal-card wide">
           <div class="modal-head">
             <h2>确认{{ scanner.pendingRemediation.value.actionLabel }}</h2>
@@ -342,7 +346,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', handleGlobalKeydown)
         </div>
       </div>
 
-      <div v-else-if="scanner.pendingMcpDisable.value" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="确认停用 MCP 服务">
+      <div v-else-if="scanner.pendingMcpDisable.value" key="mcp-disable-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="确认停用 MCP 服务">
         <div class="modal-card">
           <div class="modal-head">
             <h2>确认停用 MCP 服务：{{ scanner.pendingMcpDisable.value.serverName }}</h2>
@@ -362,6 +366,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', handleGlobalKeydown)
           </div>
         </div>
       </div>
+      </Transition>
     </main>
   </div>
 </template>
