@@ -361,7 +361,7 @@ describe('flagship AST precision + local offline ONNX semantic guard', () => {
       await import('node:fs/promises').then((fs) => fs.readFile(path.resolve(process.cwd(), 'package.json'), 'utf8')),
     ) as { version: string };
     expect(APP_VERSION).toBe(pkg.version);
-    expect(APP_VERSION).toBe('0.5.0');
+    expect(APP_VERSION).toMatch(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
 
     const root = await makeTempDir('agentsec-ver-check-');
     await writeFile(path.join(root, 'README.md'), '# clean\n', 'utf8');

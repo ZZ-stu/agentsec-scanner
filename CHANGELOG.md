@@ -3,9 +3,21 @@
 All notable changes to **AgentSec Scanner** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) and [Semantic Versioning](https://semver.org/lang/zh-CN/).
 
-## [Unreleased]
+## [1.0.0] - 2026-12-24
 
 ### Added
+- **137 条内置规则完整纳管、YAML / PowerShell 解析与国内云/Windows 规则增强（PR #10）**：
+  - 修复 `src/worker/rule-catalog.ts` 中 3 处规则 ID 失配并将规则目录补齐至全部 **137 条**内置规则，设置页「禁用规则」（`disabledRuleIds`）在所有扫描路径全局生效。
+  - 新增零依赖有界 YAML 解析器（`src/worker/yaml-lite.ts`）与 PowerShell / CMD 反混淆器（`src/worker/ps-deobfuscate.ts`），补齐 YAML 宿主/MCP 配置与 Windows 脚本反混淆检查。
+  - 扩展 `quick-rule-pack.ts` 与 `finding-inspector.ts`：新增阿里云 `LTAI...`、腾讯云 `AKID...`、国产 `sk-...`、企业微信/钉钉/飞书/Slack Webhook 密钥及 Windows LOLBins（`mshta`、`regsvr32`、`rundll32`、`bitsadmin`）检出与预览脱敏。
+- **子代理权限收紧、基线漂移确认与跨格式凭据脱敏闭环（PR #10）**：
+  - 新增第 11 项可逆修复配方 `harden-subagent-permissions`，支持对 Markdown Frontmatter（`.md`）与 JSON/JSONC 子代理定义自动收紧权限并保留原始格式与字节级回滚。
+  - 完善 Rug-Pull 基线漂移闭环：未确认漂移保留旧基线并记录 `pendingDrift`，新增 `agentsec:confirm-baseline-drift` IPC 与前端「确认为正常更新」操作，并将 `MCP-RUG-PULL-DETECTED` 接入停用修复。
+  - 扩展 `redact-mcp-secrets` 支持 `.toml` / `.json` / `.jsonc` 配置文件明文凭据脱敏替换（含 Codex `[model_providers.*]` 的 `experimental_bearer_token` → `env_key` 迁移），并为 VS Code 派生配置 `agent-host-config.json` 补充重启覆写提示。
+- **全量 AI-BOM 可视化、Windows WSL 自动发现与 Headless CLI（PR #10）**：
+  - `src/worker/asset-inventory.ts` 补齐 Hooks / Instructions / Memories 资产盘点与三层暴露面汇总，并在前端「资产与权限」Tab 完整呈现。
+  - `src/worker/discovery.ts` 新增非阻塞 Windows WSL 运行中发行版自动发现（支持 `AGENTSEC_WSL_ROOTS` / `AGENTSEC_DISABLE_WSL` / `AGENTSEC_WSL_PROBE_ALL`），新增原生 `Hermes Agent`（`.hermes`）适配器并扩展 `WorkBuddy` 识别 `.workbuddy-ai`（排除 `binaries`），适配器总数达 **44 类**。
+  - 新增纯离线无头命令行入口 `src/cli/scan-cli.ts`（`npm run cli` / `dist-worker/cli.cjs`），支持 `--discover` / `--target`、`text/json/sarif/markdown` 报告导出、`--redact` 路径脱敏及 `--fail-on` CI/CD 门禁退出码。
 - **资产发现引擎 v2 与 AI-BOM 暴露面画像（PR #5）**：
   - 升级 `src/worker/asset-discovery/` 覆盖 17 类高频宿主与 12 类静态核心资产（新增 `hook` / `subagent` / `plugin` 识别），新增 `asset-profile.ts` 自动生成 AI-BOM 暴露面摘要与扫描策略建议。
   - 新增 `.gitattributes` 统一跨平台文本换行符规范与 `docs/static-scan-asset-blueprint.md` 静态扫描资产蓝图。
@@ -15,9 +27,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) and [
 - **评测驱动的静态检测、修复闭环与打包自包含交付（PR #9）**：
   - 构建脚本 `scripts/build-worker-and-plugin.mjs` 自动将目标平台 `onnxruntime-node` 与 `onnxruntime-common` 打包进 `dist-worker/node_modules/`，消除独立分发包在干净目标机上缺少本地 ONNX 运行时的环境依赖。
   - 新增 Hook 数据外传命令检测、`MEMORY.md` 持久化记忆投毒规则（内置防御性否定语境降噪）、`.pem`/`.key` 明文私钥文件扫描、JavaScript `new Function(...)` AST 动态执行识别、本地 MCP 启动脚本源码投毒扫描、零落盘有界内存 ZIP 内部脚本审查，以及跨文件 Python 凭据外传关联追踪。
-  - 用户授权执行可逆修复后自动刷新对应文件的 Rug-Pull 信任基线，避免合法修复触发二次基线漂移误报；自动化测试套件扩充至 **29 个测试文件 / 163 项用例通过**。
+  - 用户授权执行可逆修复后自动刷新对应文件的 Rug-Pull 信任基线，避免合法修复触发二次基线漂移误报；自动化测试套件扩充至 **34 个测试文件 / 197 项用例通过**。
 
 ### Changed
+- **前端导航收敛、统一 5 组分类与 0 风险评分体验优化（PR #10）**：
+  - 收敛顶栏与左侧防护卡片重复跳转设置页的按钮，保留左下角唯一「设置」入口；
+  - 新增统一前端分类真相源 `src/renderer/utils/agent-taxonomy.ts`，按 `adapterId` 将全部适配器显式归类至 5 个清晰分组，防止普通目录误归类至「Skill 与 MCP」；
+  - 精准收窄 `isSensitivePermissionPath` 避免插件普通 JS 文件耗尽 Windows ACL 60 文件上限，将空/纯 BOM 配置文件视为空对象 `{}`，并优化 0 风险轻微部分覆盖的评分封顶逻辑。
 - **主界面、研判台与历史页视觉交互全面精修（PR #8）**：
   - `AgentDiscoveryView.vue` 升级为自适应四态态势横幅、高危评分封顶提示、情景化主按钮（CTA）与可点击 KPI 卡片；
   - `ResultsView.vue` 强化操作优先修复引导条与高对比度语义色，同步优化 `HistoryView.vue`、`StatusRail.vue` 与 `styles.css` 层次细节。
@@ -27,6 +43,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) and [
   - 宿主官方内置 Skill 升级静默刷新 Rug-Pull 基线，宿主插件目录内的本机可执行文件降级为不扣分的「能力提示」提醒，并将界面筛选标签「联网提示」更名为「能力提示」。
 
 ### Fixed
+- 修复 Windows 下 Electron 开发态加载 `localhost:5173` 偶发 `ERR_ABORTED (-3)` 导致白屏或窗口不弹出的问题（优先使用 `127.0.0.1` 并兼容 `did-finish-load` 显窗兜底，PR #10）。
 - 修复 OpenClaw 部分合法配置及脚本场景下的误报问题，持续保持 33 项检测基准 **100.0% Precision / 100.0% Recall / 0.0% FPR**。
 
 ## [0.5.0] - 2026-12-16

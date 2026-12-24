@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AgentSec Scanner v0.5.0 · 执行流程图</title>
+  <title>AgentSec Scanner v1.0.0 · 执行流程图</title>
   <style>
     :root,
     [data-theme="dark"] {
@@ -527,9 +527,9 @@
     <header class="hero">
       <div>
         <div class="hero-badges">
-          <span class="pill pill-primary">AgentSec Scanner v0.5.0</span>
-          <span class="pill pill-success">默认离线只读</span>
-          <span class="pill pill-muted">27 项分析器 · 自包含 ONNX · Ed25519 签名插件</span>
+          <span class="pill pill-primary">AgentSec Scanner v1.0.0</span>
+          <span class="pill pill-success">默认离线只读 · 桌面 + Headless CLI</span>
+          <span class="pill pill-muted">27 项分析器 · 137 条规则 · 自包含 ONNX</span>
         </div>
         <h1>本地智能体安全扫描平台 · 执行流程图</h1>
         <p>单文件离线交互文档（随仓库同步维护）· 点击任意节点查看源码路径与安全边界。</p>
@@ -589,7 +589,7 @@
                 <span class="node-file mono">ResultsView</span>
               </div>
               <div class="node-title">覆盖率联动研判台</div>
-              <p class="node-desc">部分覆盖自动封顶 85 分；支持 OWASP 下钻、脱敏上下文预览、四格式报告导出与可逆修复。</p>
+              <p class="node-desc">支持 AI-BOM 三层资产、OWASP 下钻、脱敏上下文预览、漂移确认、四格式导出与 11 项可逆修复。</p>
             </div>
           </div>
         </section>
@@ -651,8 +651,8 @@
                 <span class="node-tag mono">DISCOVER · v2</span>
                 <span class="node-file mono">discovery.ts · asset-discovery/</span>
               </div>
-              <div class="node-title">38+ 适配器 + 自选目录智能拆解</div>
-              <p class="node-desc">自动识别主流宿主；手动「添加目录」调用 v2 有界引擎（17 宿主 / 12 资产 / AI-BOM）安全识别多实例。</p>
+              <div class="node-title">44 类适配器 + WSL + 自选目录拆解</div>
+              <p class="node-desc">覆盖主流宿主与 Windows WSL；「添加目录」调用 v2 有界引擎（17 宿主 / 12 资产 / AI-BOM）拆解多实例。</p>
             </div>
           </div>
 
@@ -670,7 +670,7 @@
               <div class="flow-node" data-id="phase-2">
                 <span class="node-tag mono" style="width: fit-content;">Phase 2</span>
                 <div class="node-title">L1 核心引擎 (22)</div>
-                <p class="node-desc">Tree-sitter AST、离线 ONNX、Windows 只读 ACL、Hook 外传、私钥、MCP 源码、内存 ZIP、SQLite、Rug-Pull。</p>
+                <p class="node-desc">Tree-sitter AST、YAML/PS 反混淆、离线 ONNX、Windows ACL、国内云/LOLBins、内存 ZIP、Rug-Pull。</p>
               </div>
               <div class="flow-node is-optional" data-id="phase-osv">
                 <span class="node-tag warning mono" style="width: fit-content;">可选增强 (4)</span>
@@ -693,19 +693,19 @@
           <div class="grid-2">
             <div class="flow-node" data-id="worker-sarif">
               <div class="node-top">
-                <span class="node-tag mono">EXPORT</span>
-                <span class="node-file mono">report-exporter.ts · sarif.ts</span>
+                <span class="node-tag mono">EXPORT · CLI</span>
+                <span class="node-file mono">report-exporter.ts · scan-cli.ts</span>
               </div>
-              <div class="node-title">四格式脱敏报告导出</div>
-              <p class="node-desc">支持 HTML / Markdown / OASIS SARIF 2.1.0 / JSON，附带 OWASP 标签与脱敏证据，重启后依然可导出。</p>
+              <div class="node-title">四格式脱敏导出 &amp; Headless CLI</div>
+              <p class="node-desc">支持 HTML / Markdown / SARIF 2.1.0 / JSON，及 <code class="mono">npm run cli</code> 离线 CI 门禁扫描。</p>
             </div>
             <div class="flow-node" data-id="worker-remediation">
               <div class="node-top">
                 <span class="node-tag warning mono">REVERSIBLE</span>
                 <span class="node-file mono">remediation*.ts · jsonc-patch.ts</span>
               </div>
-              <div class="node-title">10 项保格式可逆修复、隔离与基线联动</div>
-              <p class="node-desc">Diff 预览 → 0600 备份/移入隔离区 → JSONC/TOML 原地修补 → 自动刷新 Rug-Pull 基线并复扫验证。</p>
+              <div class="node-title">11 项保格式可逆修复、隔离与漂移确认</div>
+              <p class="node-desc">Diff 预览 → 0600 备份/隔离 → JSONC/TOML/子代理修补 → 基线刷新/漂移确认并复扫验证。</p>
             </div>
           </div>
         </section>
@@ -765,7 +765,7 @@
           <ul class="guarantees">
             <li>
               <span class="dot" style="background: var(--success); margin-top: 5px;"></span>
-              <span><b>诚实评分口径：</b>关闭可选 OSV/Ollama 不再误判 partial；核心引擎降级或跳过时评分自动封顶 85。</span>
+              <span><b>诚实评分口径：</b>关闭可选 OSV/Ollama 不再误判 partial；核心引擎轻微部分覆盖采用平滑封顶（最低保底 82，0 风险不再误压至低分）。</span>
             </li>
             <li>
               <span class="dot" style="background: var(--primary); margin-top: 5px;"></span>
@@ -777,7 +777,7 @@
             </li>
             <li>
               <span class="dot" style="background: var(--violet); margin-top: 5px;"></span>
-              <span><b>质量量化基准与自包含离线交付：</b>33 组正/负标注样例评测 Precision 100% / Recall 100% / FPR 0%（29 测试文件 / 163 项用例通过）；内置 27.6 MB INT8 ONNX 模型与目标平台自包含 <code class="mono">onnxruntime-node</code>。</span>
+              <span><b>质量量化基准与自包含离线交付：</b>33 组正/负标注样例评测 Precision 100% / Recall 100% / FPR 0%（34 测试文件 / 197 项用例通过）；内置 27.6 MB INT8 ONNX 模型与目标平台自包含 <code class="mono">onnxruntime-node</code>。</span>
             </li>
           </ul>
         </div>
@@ -789,9 +789,9 @@
     const NODE_DATA = {
       'ui-discover': {
         badge: 'Layer 1 · UI',
-        title: '态势总览、发现与设置中心',
-        desc: '应用启动后默认停留在“总览与扫描”页（不自动扫描），呈现自适应四态态势横幅、高危评分封顶提示与可点击 KPI；左侧底部内置 5 分区设置中心（外观主题、扫描预设与排除项、规则开关目录、四格式报告导出、引擎自检与隐私承诺）。',
-        files: 'src/renderer/components/AgentDiscoveryView.vue, SettingsView.vue, StatusRail.vue, AgentAvatar.vue, use-scanner.ts',
+        title: '态势总览、统一分类与唯一设置入口',
+        desc: '应用启动后默认停留在“总览与扫描”页（不自动扫描），呈现自适应四态态势横幅、5 组统一分类（agent-taxonomy.ts）与可点击 KPI；收敛重复入口并保留左下角唯一 5 分区设置中心（含 137 条内置规则全局启停）。',
+        files: 'src/renderer/components/AgentDiscoveryView.vue, SettingsView.vue, StatusRail.vue, src/renderer/utils/agent-taxonomy.ts, use-scanner.ts',
         guarantee: 'Renderer 仅持有 targetId 与脱敏名称，永不接触本机真实绝对路径；列表与详情页状态口径完全一致。',
       },
       'ui-progress': {
@@ -803,15 +803,15 @@
       },
       'ui-results': {
         badge: 'Layer 1 · Results',
-        title: '覆盖率联动研判台 (ResultsView)',
-        desc: '展示动画安全评分环、四态基线 Diff 对比、OWASP 交互下钻、智能混合单视图研判台、操作优先修复引导条、只读脱敏上下文预览（自动打码长 JWT/JWE 与 PEM 私钥块）及不扣分的「能力提示」提醒。',
+        title: '覆盖率联动研判台与 AI-BOM 资产视图 (ResultsView)',
+        desc: '展示动画安全评分环、四态基线 Diff 对比、OWASP 交互下钻、智能混合单视图研判台、操作优先修复引导条、Rug-Pull「确认为正常更新」闭环、只读脱敏上下文预览（国内云/Webhook/JWT/PEM 全量脱敏）以及含 Hooks / 指令 / 记忆的 AI-BOM 资产视图。',
         files: 'src/renderer/components/ResultsView.vue, BatchRemediationModal.vue, src/worker/finding-inspector.ts',
-        guarantee: '当 coverage.status === "partial" 时评分自动封顶 85；原文预览严格限制在目标目录内并脱敏，文件夹定位通过 showItemInFolder 防止误执行脚本。',
+        guarantee: '核心覆盖缺失平滑封顶（最低 82，消除 0 风险误低分）；原文预览严格限制在目标目录内并脱敏，文件夹定位通过 showItemInFolder 防止误执行脚本。',
       },
       'main-ipc': {
         badge: 'Layer 2 · Main',
         title: '白名单 IPC 路由与系统对话框',
-        desc: '管理无边框原生窗口并通过 contextBridge 暴露受限 window.agentsec API；目录选择（dialog.showOpenDialog）与 HTML/Markdown/SARIF/JSON 四格式脱敏报告保存（dialog.showSaveDialog）均在主进程完成。',
+        desc: '管理无边框原生窗口（开发态优先 127.0.0.1 并兼容 ERR_ABORTED 显窗兜底）并通过 contextBridge 暴露受限 window.agentsec API（含 agentsec:confirm-baseline-drift）；目录选择与四格式脱敏报告保存均在主进程完成。',
         files: 'src/preload/preload.ts, src/main/main.ts',
         guarantee: '严格通过 10 项 Electron 安全基线（contextIsolation、sandbox、CSP、禁 ipcRenderer.send）。',
       },
@@ -830,11 +830,11 @@
         guarantee: '采用临时文件 + rename 原子写入（0600 权限）与串行写队列，防止并发损坏；消除取消/重启后报告导出或修复计划失效的问题。',
       },
       'worker-discovery': {
-        badge: 'Layer 3 · Discovery v2',
-        title: '38+ 智能体适配器 + 自选目录多实例拆解',
-        desc: '覆盖 OpenClaw、Claude Code/Desktop、Codex、Antigravity、Cursor、Windsurf、Trae、WorkBuddy、.agents 等 38+ 宿主（支持 hook/subagent 强特征识别）；用户通过「添加目录」选定路径时调用 asset-discovery v2（17 宿主 / 12 资产 / AI-BOM）安全识别多实例。普通业务项目仓库默认不污染清单，仅在显式配置 AGENTSEC_PROJECT_ROOTS、AGENTSEC_DISCOVER_RECENT_PROJECTS=1 或手动添加时纳入。',
+        badge: 'Layer 3 · Discovery v2 + WSL',
+        title: '44 类智能体适配器 + Windows WSL + 自选目录拆解',
+        desc: '覆盖 OpenClaw、Hermes Agent、Claude Code/Desktop、Codex、Antigravity、Cursor、Windsurf、Trae、WorkBuddy（含 .workbuddy-ai）、.agents 等 44 类宿主；Windows 下非阻塞探测运行中 WSL 发行版（execFile + 1.2s 超时 + 名称白名单）；「添加目录」调用 asset-discovery v2 安全拆解多实例。普通业务项目仓库默认不污染清单。',
         files: 'src/worker/discovery.ts, src/worker/asset-discovery/',
-        guarantee: '防符号链接与 Windows Junction 逃逸；重新发现时自动合并仍可访问的手动目录并清理失效路径，且不误拆含 .git/package.json 的普通代码仓。',
+        guarantee: '防符号链接与 Windows Junction 逃逸；WSL 探测支持 AGENTSEC_WSL_ROOTS / AGENTSEC_DISABLE_WSL=1 控制，且不误拆普通代码仓。',
       },
       'phase-1': {
         badge: 'Phase 1 · Catalog',
@@ -845,10 +845,10 @@
       },
       'phase-2': {
         badge: 'Phase 2 · L1 Core',
-        title: 'L1 核心静态分析引擎 (22 项)',
-        desc: '覆盖 Tree-sitter WASM 多语言 AST（Python/JS/TS/TSX/Bash，含 JS new Function 识别）、内置 27.6 MB INT8 离线 ONNX 提示注入复核、Windows 只读 ACL 审计（icacls.exe）、JSONC/TOML 配置、Hook 数据外传、.pem/.key 私钥、MCP 静态与本地源码投毒、SkillSpector TP1-TP4/LP1-LP4/孤立字节码、跨文件 Python 凭据外传、有界零落盘内存 ZIP 脚本审查、MEMORY.md 与 SQLite 只读记忆，以及 Rug-Pull 基线钉扎（内置 Skill 官方升级静默刷新）。',
-        files: 'src/worker/scanner.ts, ast-engine.ts, onnx-semantic-guard.ts, windows-acl.ts, advanced-static.ts, source-dataflow.ts, quick-rule-pack.ts, toml-lite.ts',
-        guarantee: '纯本地离线只读执行，不修改任何目标文件；宿主插件二进制归类为不扣分的「能力提示」；自动附加 OWASP MCP/SKILL Top 10 标准标签。',
+        title: 'L1 核心静态分析引擎 (22 项 / 137 条规则)',
+        desc: '覆盖 Tree-sitter WASM 多语言 AST（Python/JS/TS/TSX/Bash，含 JS new Function）、零依赖有界 YAML 解析（yaml-lite.ts）、PowerShell/CMD 反混淆与 LOLBins（ps-deobfuscate.ts）、内置 27.6 MB INT8 离线 ONNX、Windows 只读 ACL（收窄路径避开插件普通 JS）、国内云/Webhook/私钥检出、MCP 本地源码投毒、内存 ZIP 脚本、MEMORY.md 与 SQLite 只读记忆，以及带 pendingDrift 持久化的 Rug-Pull 基线钉扎。',
+        files: 'src/worker/scanner.ts, ast-engine.ts, yaml-lite.ts, ps-deobfuscate.ts, onnx-semantic-guard.ts, windows-acl.ts, rule-catalog.ts, advanced-static.ts, source-dataflow.ts',
+        guarantee: '纯本地离线只读执行；前端禁用的 disabledRuleIds 在全扫描路径生效；空/纯 BOM 结构化配置视为空对象；自动附加 OWASP MCP/SKILL Top 10 标签。',
       },
       'phase-osv': {
         badge: 'Phase 3 · Optional',
@@ -866,24 +866,24 @@
       },
       'phase-5': {
         badge: 'Phase 5 · Finalize',
-        title: '覆盖率汇总判定、有效权限组合与 MCP 多层对账落盘',
-        desc: '汇总 27 项分析器对象计数（任一核心分析器降级即诚实标 partial）、逐插件实扫文件数与依赖数回填、子代理有效权限组合与委托链提权解析、MCP Tools/Resources/Prompts/返回内容审计与多层同名声明冲突核验。',
+        title: '覆盖率汇总判定、全量 AI-BOM 与 MCP 多层对账落盘',
+        desc: '汇总 27 项分析器对象计数、逐插件实扫文件数与依赖数回填、子代理有效权限组合与委托链提权解析、Hooks/Instructions/Memories 三层 AI-BOM 暴露面汇总，以及 MCP 多层同名声明冲突核验。',
         files: 'src/worker/scanner.ts, src/worker/asset-inventory.ts, src/worker/mcp-reconcile.ts, src/worker/state-store.ts',
-        guarantee: '绝不执行目标 MCP 配置命令；审批记录与运行态严格分离；33 组正/负标注基准与 163 项自动化测试持续验证 Precision 100% / Recall 100% / FPR 0%。',
+        guarantee: '绝不执行目标 MCP 配置命令；审批记录与运行态严格分离；33 组正/负标注基准与 197 项自动化测试持续验证 Precision 100% / Recall 100% / FPR 0%。',
       },
       'worker-sarif': {
-        badge: 'Export · 4 Formats',
-        title: 'HTML / Markdown / SARIF 2.1.0 / JSON 四格式脱敏导出',
-        desc: '将指定 scanId 的结果导出为交互式离线 HTML、结构化 Markdown、OASIS SARIF 2.1.0 或原始 JSON 报告，内置规则元数据、OWASP 标签、脱敏证据与统一客户端版本号，交由主进程弹窗保存。',
-        files: 'src/worker/report-exporter.ts, src/worker/sarif.ts, src/shared/version.ts, src/worker/index.ts',
-        guarantee: '从持久化 stateStore 读取扫描结果，所有敏感凭据与私钥默认脱敏，取消或重启后依然可随时导出。',
+        badge: 'Export & Headless CLI',
+        title: '四格式脱敏报告导出 & Headless CLI (dist-worker/cli.cjs)',
+        desc: '支持桌面端导出交互式 HTML、Markdown、OASIS SARIF 2.1.0 或 JSON 脱敏报告，同时提供纯离线无头命令行工具（npm run cli），支持 --discover / --target / --format / --out / --redact / --fail-on 门禁退出码。',
+        files: 'src/worker/report-exporter.ts, src/worker/sarif.ts, src/cli/scan-cli.ts, src/shared/version.ts',
+        guarantee: '从持久化 stateStore 读取扫描结果，所有敏感凭据与路径支持一键脱敏，CLI 与桌面端共享同一扫描引擎与统一版本号。',
       },
       'worker-remediation': {
         badge: 'Remediation · Reversible',
-        title: '10 项保格式可逆修复、本地隔离区与基线联动',
-        desc: '内置 10 项可逆修复配方（清除隐写、补全超时、收紧 POSIX 权限、保缩进保注释 JSONC/TOML 配置加固、MCP 凭据占位符脱敏、移除危险 Hook、停用 MCP、隔离技能/文件），配套多配置根防越界解析、本地隔离区与 SHA-256 指纹信任库；用户授权修复后自动同步 Rug-Pull 基线并复扫验证。',
+        title: '11 项保格式可逆修复、本地隔离区与漂移确认闭环',
+        desc: '内置 11 项可逆修复配方（含新增的 harden-subagent-permissions 子代理 .md/JSON 权限收敛、跨 JSON/JSONC/TOML 凭据环境变量脱敏与 Codex experimental_bearer_token 迁移、MCP 停用/补超时、危险 Hook 移除、隐写清除、隔离技能/文件），配套 VS Code 派生配置覆写提示、本地隔离区、SHA-256 指纹信任库与 Rug-Pull 漂移确认闭环。',
         files: 'src/worker/remediation.ts, remediation-recipes.ts, jsonc-patch.ts, target-paths.ts, quarantine.ts, trust-store.ts, scan-diff.ts',
-        guarantee: '回滚前校验文件 SHA-256 防止覆盖用户手工修改；硬性保护核心宿主配置文件不被误删或误隔离；彻底清理隔离项实时同步 purged 状态。',
+        guarantee: '回滚前校验文件 SHA-256 防止覆盖用户手工修改；硬性保护核心宿主配置文件不被误删或误隔离；用户授权修复或确认漂移后原子更新基线。',
       },
       'deep-verify': {
         badge: 'Layer 4 · Security',
