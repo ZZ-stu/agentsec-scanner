@@ -25,7 +25,17 @@ import {
   X,
 } from '@lucide/vue';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import type { AnalyzerStatus, Finding, FindingPreview, LlmSemanticReview, ReportExportFormat, ScanCategory, ScanResult, TrustScope } from '../../shared/contracts';
+import type {
+  AnalyzerStatus,
+  Finding,
+  FindingPreview,
+  InstructionAsset,
+  LlmSemanticReview,
+  ReportExportFormat,
+  ScanCategory,
+  ScanResult,
+  TrustScope,
+} from '../../shared/contracts';
 import type { FixClosureFeedback, HistoryTab } from '../composables/use-scanner';
 import {
   computeSecurityScore,
@@ -67,6 +77,7 @@ const emit = defineEmits<{
   'export-sarif': [];
   'toggle-suppress': [findingId: string];
   'trust-finding': [findingId: string, scope: TrustScope];
+  'confirm-drift': [findingId: string];
   'disable-mcp': [findingId: string];
   'remediate-finding': [findingId: string];
   'reveal-finding': [findingId: string];
@@ -81,6 +92,7 @@ const recipeActionLabels: Record<string, string> = {
   'redact-mcp-secrets': '改用环境变量',
   'harden-json-config': '加固配置',
   'harden-toml-config': '加固配置',
+  'harden-subagent-permissions': '收敛子代理权限',
   'remove-dangerous-hook': '移除危险 Hook',
   'disable-mcp-server': '停用此 MCP',
   'quarantine-skill': '隔离此技能',
@@ -88,6 +100,8 @@ const recipeActionLabels: Record<string, string> = {
 };
 const recipeButtonLabel = (recipeId: string | undefined): string =>
   (recipeId ? recipeActionLabels[recipeId] : undefined) ?? '预览修复';
+const isRugPullFinding = (finding: Finding): boolean =>
+  finding.ruleId === 'SKILL-RUG-PULL-DETECTED' || finding.ruleId === 'MCP-RUG-PULL-DETECTED';
 const analyzerStatusLabel: Record<AnalyzerStatus, string> = { completed: '已完成', degraded: '部分检查', skipped: '未启用' };
 const verdictLabel: Record<LlmSemanticReview['verdict'], string> = {
   confirmed: '本地模型复核：高置信真实风险',
@@ -98,6 +112,20 @@ const verdictLabel: Record<LlmSemanticReview['verdict'], string> = {
 const activeTab = ref<'findings' | 'diff' | 'inventory' | 'owasp' | 'engines'>('findings');
 const inventoryAgents = computed(() => props.result.inventory?.agents ?? []);
 const inventoryExtensions = computed(() => props.result.inventory?.extensions ?? []);
+const inventoryHooks = computed(() => props.result.inventory?.hooks ?? []);
+const inventoryInstructions = computed(() => props.result.inventory?.instructions ?? []);
+const inventoryMemories = computed(() => props.result.inventory?.memories ?? []);
+const exposureSummary = computed(() => {
+  if (props.result.inventory?.exposureSummary) return props.result.inventory.exposureSummary;
+  const enabledMcps = inventoryExtensions.value.filter((ext) => ext.kind === 'mcp' && ext.enabled).length;
+  const skillsAndPlugins = inventoryExtensions.value.filter((ext) => ext.kind !== 'mcp').length;
+  return {
+    tier1ExecutionCount: enabledMcps + inventoryHooks.value.length + inventoryAgents.value.length,
+    tier2InstructionExtensionCount: skillsAndPlugins + inventoryInstructions.value.length,
+    tier3DataSupplyChainCount: inventoryMemories.value.length,
+    recommendations: [],
+  };
+});
 const inventoryDeclaredExtensions = computed(() =>
   inventoryExtensions.value.filter((ext) => ext.discoveryOrigin === 'declared'),
 );
@@ -106,7 +134,14 @@ const inventoryDiskExtensions = computed(() =>
 );
 const excludedExtensionAreas = computed(() => props.result.inventory?.excludedExtensionAreas ?? []);
 const mcpReconciliation = computed(() => props.result.inventory?.mcpReconciliation ?? []);
-const inventoryTotal = computed(() => inventoryAgents.value.length + inventoryExtensions.value.length);
+const inventoryTotal = computed(
+  () =>
+    inventoryAgents.value.length
+    + inventoryExtensions.value.length
+    + inventoryHooks.value.length
+    + inventoryInstructions.value.length
+    + inventoryMemories.value.length,
+);
 const hasInventoryArtifacts = computed(
   () => inventoryTotal.value > 0 || mcpReconciliation.value.length > 0 || excludedExtensionAreas.value.length > 0,
 );
@@ -155,13 +190,28 @@ const auditStatusLabel: Record<'scanned' | 'partial' | 'metadata-only' | 'not-sc
   'metadata-only': '仅核查配置',
   'not-scanned': '未检查源码',
 };
+const instructionFormatLabel: Record<InstructionAsset['format'], string> = {
+  'claude-md': 'Claude 指令 (CLAUDE.md)',
+  'agents-md': '代理规范 (AGENTS.md)',
+  'gemini-md': 'Gemini 指令 (GEMINI.md)',
+  'cursor-rules': 'Cursor 规则',
+  'windsurf-rules': 'Windsurf 规则',
+  'cline-rules': 'Cline 规则',
+  'copilot-instructions': 'Copilot 指令',
+  'other-instruction': '自定义规则指令',
+};
+const formatByteSize = (bytes: number): string => {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+};
 const newFingerprintSet = computed(() => new Set(props.result.diff?.newFingerprints ?? []));
 const isNewFinding = (finding: Finding): boolean =>
   Boolean(finding.fingerprint && newFingerprintSet.value.has(finding.fingerprint));
 const severityFilter = ref<'all' | Finding['severity'] | 'fixable' | 'notices' | 'suppressed'>('all');
 const categoryFilter = ref<'all' | ScanCategory>('all');
 const owaspFilter = ref<string>('');
-const inventorySubTab = ref<'all' | 'agents' | 'mcp' | 'extensions' | 'excluded'>('all');
+const inventorySubTab = ref<'all' | 'agents' | 'hooks' | 'mcp' | 'extensions' | 'instructions' | 'memories' | 'excluded'>('all');
 const engineFilter = ref<'all' | 'findings' | 'incomplete'>('all');
 const selectedFindingId = ref<string>('');
 const expandedGroups = ref<Record<string, boolean>>({});
@@ -1024,14 +1074,34 @@ watch(
 
             <div
               class="inspector-advice-callout"
-              :class="{ fixable: Boolean(selectedFinding.recipeId && !isSuppressed(selectedFinding.id) && !isHistoricalSnapshot) }"
+              :class="{
+                fixable: Boolean(
+                  (selectedFinding.recipeId || isRugPullFinding(selectedFinding))
+                  && !isSuppressed(selectedFinding.id)
+                  && !isHistoricalSnapshot,
+                ),
+              }"
             >
               <div class="inspector-advice-body">
                 <span class="inspector-label">修复建议</span>
                 <p class="inspector-rec">{{ selectedFinding.recommendation }}</p>
               </div>
-              <div v-if="!isHistoricalSnapshot && !isSuppressed(selectedFinding.id) && selectedFinding.recipeId" class="inspector-advice-cta">
+              <div
+                v-if="!isHistoricalSnapshot && !isSuppressed(selectedFinding.id) && (selectedFinding.recipeId || isRugPullFinding(selectedFinding))"
+                class="inspector-advice-cta aibom-advice-cta"
+              >
                 <button
+                  v-if="isRugPullFinding(selectedFinding)"
+                  type="button"
+                  class="secondary-action advice-action-btn confirm-drift-btn"
+                  title="确认为本人主动升级或修改，刷新本地防篡改基线并重新扫描"
+                  :disabled="busy"
+                  @click="emit('confirm-drift', selectedFinding.id)"
+                >
+                  <CheckCircle2 :size="14" />确认为正常更新
+                </button>
+                <button
+                  v-if="selectedFinding.recipeId"
                   type="button"
                   class="primary-action advice-action-btn"
                   :disabled="busy"
@@ -1164,14 +1234,55 @@ watch(
       </template>
     </div>
 
-    <!-- Tab 1.8: Sub-Agent & Extension Asset Inventory -->
+    <!-- Tab 1.8: AI-BOM Sub-Agent & Extension Asset Inventory -->
     <div v-else-if="activeTab === 'inventory'" class="engine-matrix-panel">
       <div class="section-toolbar">
         <div>
-          <h2>应用资产与权限清单</h2>
-          <span>子代理 {{ inventoryAgents.length }} 项 · MCP 核验 {{ mcpReconciliation.length }} 项 · 扩展与技能 {{ inventoryExtensions.length }} 项</span>
+          <h2>AI-BOM 应用资产与暴露面台账</h2>
+          <span>
+            子代理 {{ inventoryAgents.length }} · 钩子 {{ inventoryHooks.length }} · MCP {{ mcpReconciliation.length }} · 扩展 {{ inventoryExtensions.length }} · 指令 {{ inventoryInstructions.length }} · 记忆库 {{ inventoryMemories.length }}
+          </span>
         </div>
-        <span class="mono-cell">自动区分配置声明与本地已扫描文件</span>
+        <span class="mono-cell">自动区分配置声明与本地已扫描资产</span>
+      </div>
+
+      <div class="aibom-exposure-overview">
+        <div class="aibom-exposure-head">
+          <b>AI-BOM 资产暴露面概览</b>
+          <span>按执行控制权、提示上下文影响与数据供应链三层统计当前智能体攻击面</span>
+        </div>
+        <div class="aibom-tier-grid">
+          <div class="aibom-tier-card tier-1">
+            <div class="aibom-tier-top">
+              <span class="posture-badge high">Tier 1 · 高敏执行层</span>
+              <strong>{{ exposureSummary.tier1ExecutionCount }}</strong>
+            </div>
+            <p>启用中 MCP 服务、生命周期钩子 (Hooks) 与子代理定义，具备直接命令或外部工具调用边界。</p>
+          </div>
+          <div class="aibom-tier-card tier-2">
+            <div class="aibom-tier-top">
+              <span class="posture-badge medium">Tier 2 · 指令与扩展层</span>
+              <strong>{{ exposureSummary.tier2InstructionExtensionCount }}</strong>
+            </div>
+            <p>扩展 Skill、已声明/磁盘插件与规则指令文件（CLAUDE.md / .cursorrules 等），直接引导模型行为决策。</p>
+          </div>
+          <div class="aibom-tier-card tier-3">
+            <div class="aibom-tier-top">
+              <span class="posture-badge clean">Tier 3 · 数据与供应链层</span>
+              <strong>{{ exposureSummary.tier3DataSupplyChainCount }}</strong>
+            </div>
+            <p>长期记忆文档、本地 SQLite 记忆库与第三方依赖清单文件，涉及上下文持久化与依赖供应链安全。</p>
+          </div>
+        </div>
+        <div v-if="exposureSummary.recommendations.length > 0" class="aibom-rec-box">
+          <div class="aibom-rec-title">
+            <AlertTriangle :size="14" />
+            <b>暴露面收敛建议（{{ exposureSummary.recommendations.length }}）</b>
+          </div>
+          <ul class="aibom-rec-list">
+            <li v-for="(rec, idx) in exposureSummary.recommendations" :key="idx">{{ rec }}</li>
+          </ul>
+        </div>
       </div>
 
       <div class="inventory-subtabs" role="tablist" aria-label="台账子分类">
@@ -1181,11 +1292,20 @@ watch(
         <button v-if="inventoryAgents.length > 0" type="button" class="filter-chip" :class="{ active: inventorySubTab === 'agents' }" @click="inventorySubTab = 'agents'">
           子代理权限 ({{ inventoryAgents.length }})
         </button>
+        <button v-if="inventoryHooks.length > 0" type="button" class="filter-chip" :class="{ active: inventorySubTab === 'hooks' }" @click="inventorySubTab = 'hooks'">
+          生命周期钩子 ({{ inventoryHooks.length }})
+        </button>
         <button v-if="mcpReconciliation.length > 0" type="button" class="filter-chip" :class="{ active: inventorySubTab === 'mcp' }" @click="inventorySubTab = 'mcp'">
           MCP 服务核验 ({{ mcpReconciliation.length }})
         </button>
         <button v-if="inventoryExtensions.length > 0" type="button" class="filter-chip" :class="{ active: inventorySubTab === 'extensions' }" @click="inventorySubTab = 'extensions'">
           扩展与 Skill ({{ inventoryExtensions.length }})
+        </button>
+        <button v-if="inventoryInstructions.length > 0" type="button" class="filter-chip" :class="{ active: inventorySubTab === 'instructions' }" @click="inventorySubTab = 'instructions'">
+          指令与规则文件 ({{ inventoryInstructions.length }})
+        </button>
+        <button v-if="inventoryMemories.length > 0" type="button" class="filter-chip" :class="{ active: inventorySubTab === 'memories' }" @click="inventorySubTab = 'memories'">
+          本地记忆库 ({{ inventoryMemories.length }})
         </button>
         <button v-if="excludedExtensionAreas.length > 0" type="button" class="filter-chip" :class="{ active: inventorySubTab === 'excluded' }" @click="inventorySubTab = 'excluded'">
           未扫区域 ({{ excludedExtensionAreas.length }})
@@ -1218,6 +1338,25 @@ watch(
             <p v-if="agent.inheritanceChain && agent.inheritanceChain.length > 0" class="inventory-note">
               权限来源：{{ agent.inheritanceChain.join('；') }}
             </p>
+          </article>
+        </div>
+      </div>
+
+      <div v-if="(inventorySubTab === 'all' || inventorySubTab === 'hooks') && inventoryHooks.length > 0" class="diff-section-block">
+        <h3 class="diff-section-title">生命周期钩子 (Hooks)（{{ inventoryHooks.length }}）</h3>
+        <div class="inventory-card-grid">
+          <article v-for="(hook, idx) in inventoryHooks" :key="`hook:${hook.relativePath}:${hook.event}:${idx}`" class="inventory-card">
+            <div class="inventory-card-head">
+              <div class="inventory-card-title">
+                <b>{{ hook.event }}</b>
+                <span v-if="hook.matcher" class="mono-pill">{{ hook.matcher }}</span>
+              </div>
+              <span class="posture-badge" :class="hook.risky ? 'high' : 'clean'">
+                {{ hook.risky ? '高危命令特征' : '常规自动触发' }}
+              </span>
+            </div>
+            <span class="inventory-card-path">{{ hook.relativePath }}</span>
+            <code class="aibom-cmd-code">{{ hook.command }}</code>
           </article>
         </div>
       </div>
@@ -1299,6 +1438,48 @@ watch(
               <span v-if="ext.dependencyCount !== undefined" class="kind-tag">{{ ext.dependencyCount }} 依赖</span>
             </div>
             <p v-if="ext.notScannedReason" class="inventory-note">{{ ext.notScannedReason }}</p>
+          </article>
+        </div>
+      </div>
+
+      <div v-if="(inventorySubTab === 'all' || inventorySubTab === 'instructions') && inventoryInstructions.length > 0" class="diff-section-block">
+        <h3 class="diff-section-title">指令与规则文件 (Instructions)（{{ inventoryInstructions.length }}）</h3>
+        <div class="inventory-card-grid">
+          <article v-for="inst in inventoryInstructions" :key="`inst:${inst.relativePath}`" class="inventory-card">
+            <div class="inventory-card-head">
+              <div class="inventory-card-title">
+                <b>{{ inst.name }}</b>
+              </div>
+              <span class="posture-badge" :class="inst.nonEmpty ? 'clean' : 'neutral'">
+                {{ inst.nonEmpty ? '已生效' : '空文件' }}
+              </span>
+            </div>
+            <span class="inventory-card-path">{{ inst.relativePath }}</span>
+            <div class="inventory-pill-row">
+              <span class="kind-tag">{{ instructionFormatLabel[inst.format] }}</span>
+              <span class="mono-pill">{{ formatByteSize(inst.sizeBytes) }}</span>
+            </div>
+          </article>
+        </div>
+      </div>
+
+      <div v-if="(inventorySubTab === 'all' || inventorySubTab === 'memories') && inventoryMemories.length > 0" class="diff-section-block">
+        <h3 class="diff-section-title">本地记忆库 (Memories)（{{ inventoryMemories.length }}）</h3>
+        <div class="inventory-card-grid">
+          <article v-for="mem in inventoryMemories" :key="`mem:${mem.relativePath}`" class="inventory-card">
+            <div class="inventory-card-head">
+              <div class="inventory-card-title">
+                <b>{{ mem.name }}</b>
+              </div>
+              <span class="posture-badge" :class="mem.inspected ? 'clean' : 'medium'">
+                {{ mem.inspected ? '已只读检查' : '未解析内容' }}
+              </span>
+            </div>
+            <span class="inventory-card-path">{{ mem.relativePath }}</span>
+            <div class="inventory-pill-row">
+              <span class="kind-tag">{{ mem.kind === 'sqlite-memory' ? 'SQLite 记忆库' : 'Markdown 记忆文档' }}</span>
+              <span class="mono-pill">{{ formatByteSize(mem.sizeBytes) }}</span>
+            </div>
           </article>
         </div>
       </div>
@@ -1409,3 +1590,142 @@ watch(
     </div>
   </section>
 </template>
+
+<style scoped>
+.aibom-advice-cta {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.confirm-drift-btn {
+  border-color: color-mix(in srgb, var(--success) 38%, var(--line-strong));
+  color: var(--success);
+}
+.confirm-drift-btn:hover:not(:disabled) {
+  background: var(--success-bg);
+  border-color: var(--success);
+  color: var(--success);
+}
+
+.aibom-exposure-overview {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  background: var(--card);
+  border-bottom: 1px solid var(--line);
+}
+
+.aibom-exposure-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.aibom-exposure-head b {
+  color: var(--text-strong);
+  font-size: 13.5px;
+  font-weight: 700;
+}
+
+.aibom-exposure-head span {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.aibom-tier-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 960px) {
+  .aibom-tier-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.aibom-tier-card {
+  display: grid;
+  gap: 8px;
+  padding: 13px 15px;
+  background: var(--card-elevated);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.aibom-tier-card.tier-1 {
+  border-top: 2px solid var(--danger);
+}
+.aibom-tier-card.tier-2 {
+  border-top: 2px solid var(--warning);
+}
+.aibom-tier-card.tier-3 {
+  border-top: 2px solid var(--success);
+}
+
+.aibom-tier-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.aibom-tier-top strong {
+  color: var(--text-strong);
+  font-size: 22px;
+  font-weight: 760;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.aibom-tier-card p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.aibom-rec-box {
+  display: grid;
+  gap: 7px;
+  padding: 11px 14px;
+  background: var(--warning-bg);
+  border: 1px solid color-mix(in srgb, var(--warning) 35%, transparent);
+  border-radius: 9px;
+}
+
+.aibom-rec-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--warning);
+  font-size: 12px;
+}
+
+.aibom-rec-title b {
+  color: var(--text-strong);
+}
+
+.aibom-rec-list {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.aibom-cmd-code {
+  display: block;
+  padding: 6px 9px;
+  color: var(--text-strong);
+  font: 500 11.5px/1.45 var(--font-mono);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  word-break: break-all;
+}
+</style>

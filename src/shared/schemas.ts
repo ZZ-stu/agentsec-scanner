@@ -186,9 +186,53 @@ const mcpReconciliationItemSchema = z.object({
   note: z.string().min(1).max(500),
 });
 
+const hookAssetSchema = z.object({
+  event: z.string().min(1).max(160),
+  matcher: z.string().max(240).optional(),
+  command: z.string().max(1_000),
+  relativePath: z.string().max(2_048),
+  risky: z.boolean(),
+});
+
+const instructionAssetSchema = z.object({
+  name: z.string().min(1).max(240),
+  relativePath: z.string().max(2_048),
+  format: z.enum([
+    'claude-md',
+    'agents-md',
+    'gemini-md',
+    'cursor-rules',
+    'windsurf-rules',
+    'cline-rules',
+    'copilot-instructions',
+    'other-instruction',
+  ]),
+  sizeBytes: z.number().int().nonnegative(),
+  nonEmpty: z.boolean(),
+});
+
+const memoryAssetSchema = z.object({
+  name: z.string().min(1).max(240),
+  relativePath: z.string().max(2_048),
+  kind: z.enum(['markdown-memory', 'sqlite-memory']),
+  sizeBytes: z.number().int().nonnegative(),
+  inspected: z.boolean(),
+});
+
+const assetExposureSummarySchema = z.object({
+  tier1ExecutionCount: z.number().int().nonnegative(),
+  tier2InstructionExtensionCount: z.number().int().nonnegative(),
+  tier3DataSupplyChainCount: z.number().int().nonnegative(),
+  recommendations: z.array(z.string().min(1).max(400)).max(20),
+});
+
 const assetInventorySchema = z.object({
   agents: z.array(subAgentAssetSchema).max(2_000),
   extensions: z.array(extensionAssetSchema).max(5_000),
+  hooks: z.array(hookAssetSchema).max(2_000).optional(),
+  instructions: z.array(instructionAssetSchema).max(2_000).optional(),
+  memories: z.array(memoryAssetSchema).max(2_000).optional(),
+  exposureSummary: assetExposureSummarySchema.optional(),
   excludedExtensionAreas: z.array(excludedExtensionAreaSchema).max(200).optional(),
   mcpReconciliation: z.array(mcpReconciliationItemSchema).max(1_000).optional(),
 });
@@ -227,6 +271,7 @@ const remediationRecipeIdSchema = z.enum([
   'strip-unicode-poisoning',
   'harden-json-config',
   'harden-toml-config',
+  'harden-subagent-permissions',
   'remove-dangerous-hook',
   'quarantine-skill',
   'quarantine-file',
@@ -585,6 +630,13 @@ export const workerRequestSchema = z.discriminatedUnion('operation', [
     entryId: trustEntryIdSchema,
   }),
   z.object({ ...versionEnvelope, requestId: idSchema, operation: z.literal('prune-trust') }),
+  z.object({
+    ...versionEnvelope,
+    requestId: idSchema,
+    operation: z.literal('confirm-baseline-drift'),
+    scanId: scanIdSchema,
+    findingId: findingIdSchema,
+  }),
   z.object({ ...versionEnvelope, requestId: idSchema, operation: z.literal('history') }),
   z.object({
     ...versionEnvelope,

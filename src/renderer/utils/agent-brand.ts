@@ -45,6 +45,7 @@ const BRAND_RULES: readonly BrandRule[] = [
   { match: /agent\s*skills|\.agents|skills?\s*manager/i, monogram: 'AS', glyph: 'skills', accent: '#d97706' },
   { match: /vs\s*code|vscode/i, monogram: 'VS', glyph: 'vscode', accent: '#0284c7' },
   { match: /openclaw/i, monogram: 'OC', glyph: 'openclaw', accent: '#dc2626' },
+  { match: /hermes/i, monogram: 'HM', accent: '#0f766e' },
   { match: /trae/i, monogram: 'TR', accent: '#0f766e' },
   { match: /qoder/i, monogram: 'QD', accent: '#7c3aed' },
   { match: /cline|roo\s*code|kilo/i, monogram: 'CN', accent: '#059669' },

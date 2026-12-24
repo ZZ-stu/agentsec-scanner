@@ -111,7 +111,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', handleGlobalKeydown)
       @security="() => scanner.showSecurity()"
       @history="() => scanner.showHistory()"
       @settings="() => scanner.showSettings()"
-      @open-config="scanner.openScanConfig"
     />
 
     <TopBar
@@ -122,7 +121,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', handleGlobalKeydown)
       :theme="scanner.theme.value"
       :enabled-option-count="enabledOptionCount"
       @set-theme="scanner.setTheme"
-      @open-config="scanner.openScanConfig"
     />
 
     <main class="workspace">
@@ -189,6 +187,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', handleGlobalKeydown)
           @export-sarif="scanner.exportSarif"
           @toggle-suppress="scanner.toggleSuppressFinding"
           @trust-finding="scanner.trustFinding"
+          @confirm-drift="scanner.confirmBaselineDrift"
           @disable-mcp="scanner.requestMcpDisable"
           @remediate-finding="scanner.requestRemediation"
           @reveal-finding="scanner.revealFindingInFolder"

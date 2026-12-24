@@ -974,6 +974,24 @@ export function useScanner() {
     }
   };
 
+  const confirmBaselineDrift = async (findingId: string): Promise<void> => {
+    if (!scanResult.value || busy.value || !bridge.confirmBaselineDrift) return;
+    busy.value = true;
+    error.value = '';
+    try {
+      const updated = await bridge.confirmBaselineDrift(scanResult.value.id, findingId);
+      scanResult.value = updated;
+      resultsByTarget[updated.target.id] = updated;
+      updateTargetTimestamp(updated.target.id, updated.target.lastScanAt);
+      lastFixFeedback.value = null;
+      showNotice('已确认组件更新并刷新安全基线。');
+    } catch (reason) {
+      error.value = toMessage(reason);
+    } finally {
+      busy.value = false;
+    }
+  };
+
   const openHistoricalScan = (result: ScanResult): void => {
     selectedTargetId.value = result.target.id;
     lastFixFeedback.value = null;
@@ -1354,6 +1372,7 @@ export function useScanner() {
     cancelRemediation,
     confirmRemediation,
     trustFinding,
+    confirmBaselineDrift,
     openHistoricalScan,
     returnToLatestScan,
     previewFinding,

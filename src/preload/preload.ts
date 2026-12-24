@@ -27,6 +27,7 @@ const bridge: DesktopBridge = {
   trustFinding: (scanId, findingId, scope) => ipcRenderer.invoke('agentsec:trust-finding', scanId, findingId, scope),
   removeTrustEntry: (entryId) => ipcRenderer.invoke('agentsec:remove-trust', entryId),
   pruneStaleTrustEntries: () => ipcRenderer.invoke('agentsec:prune-trust'),
+  confirmBaselineDrift: (scanId, findingId) => ipcRenderer.invoke('agentsec:confirm-baseline-drift', scanId, findingId),
   listHistory: () => ipcRenderer.invoke('agentsec:history'),
   listScans: (targetId) => ipcRenderer.invoke('agentsec:scan-history', targetId),
   previewFinding: (scanId, findingId) => ipcRenderer.invoke('agentsec:preview-finding', scanId, findingId),

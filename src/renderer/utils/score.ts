@@ -101,7 +101,7 @@ export const computeSecurityScore = (
 
   const incompleteCoreCount = getSubstantiveIncompleteAnalyzers(result).length;
   const substantiveSkipped = getSubstantiveSkippedFileCount(result);
-  const coveragePenalty = incompleteCoreCount * 3 + (substantiveSkipped > 0 ? 4 : 0);
-  const partialCap = Math.max(60, 85 - coveragePenalty);
+  const coveragePenalty = incompleteCoreCount * 2 + (substantiveSkipped > 0 ? 2 : 0);
+  const partialCap = Math.max(82, 96 - coveragePenalty);
   return Math.min(baseScore, partialCap);
 };

@@ -149,6 +149,42 @@ const TOML_HARDEN_RULES = new Set([
   'CFG-SANDBOX-NETWORK-ENABLED',
 ]);
 
+const SUBAGENT_HARDEN_RULES = new Set([
+  'AGENT-SUBAGENT-BYPASS-PERMISSIONS',
+  'AGENT-SUBAGENT-WILDCARD-TOOLS',
+  'AGENT-SUBAGENT-UNRESTRICTED-DELEGATION',
+]);
+
+const DANGEROUS_SUBAGENT_MODES = new Set([
+  'bypasspermissions',
+  'dontask',
+  'allow',
+  'never',
+  'yolo',
+  'trust',
+  'auto',
+]);
+
+const isWildcardSubagentTool = (tool: string): boolean => {
+  const trimmed = tool.trim();
+  return trimmed === '*'
+    || trimmed.toLowerCase() === 'all'
+    || /^(?:Bash|Shell|PowerShell|Cmd)(?:\(\s*\*\s*\))?$/i.test(trimmed);
+};
+
+const isWildcardSubagentDelegate = (target: string): boolean => {
+  const trimmed = target.trim().toLowerCase();
+  return trimmed === '*' || trimmed === 'all';
+};
+
+const SUBAGENT_SELECTOR_SUFFIX_RE = /\.(?:permissionMode|permission-mode|permission|approvalPolicy|approval_policy|tools|allowedTools|allowed-tools|delegates|delegatesTo|delegates-to|subagents|agents|handoffs)$/;
+
+export const extractSubAgentNameFromSelector = (selector: string | undefined): string | undefined => {
+  if (!selector || !selector.startsWith('agents.')) return undefined;
+  const rest = selector.slice('agents.'.length).replace(SUBAGENT_SELECTOR_SUFFIX_RE, '').trim();
+  return rest || undefined;
+};
+
 const NON_DISABLE_MCP_RULES = new Set([
   'MCP-COMMAND-NOT-PINNED',
   'MCP-UNPINNED-PACKAGE',
@@ -235,7 +271,22 @@ const SQLITE_PATH_RE = /\.(?:sqlite|sqlite3|db)$/i;
 const MCP_SELECTOR_FIELD_SUFFIX_RE = /\.(?:command|args|alwaysAllow|autoApprove|url|timeout|(?:env|headers|http_headers|bearer_token|apiKey|api_key|authToken|accessToken)\.\[REDACTED\])$/;
 
 export const extractMcpServerNameFromSelector = (selector: string | undefined): string | undefined => {
-  if (!selector || !selector.startsWith('mcpServers.')) return undefined;
+  if (!selector) return undefined;
+  if (selector.startsWith('pinning:mcp:')) {
+    const afterPrefix = selector.slice('pinning:mcp:'.length);
+    const fileAndServerMatch = /^(.+?\.(?:jsonc?|toml|ya?ml)):(.+)$/i.exec(afterPrefix);
+    if (fileAndServerMatch?.[2]) {
+      const extracted = fileAndServerMatch[2].trim();
+      return extracted || undefined;
+    }
+    const colonIdx = afterPrefix.indexOf(':');
+    if (colonIdx >= 0) {
+      const extracted = afterPrefix.slice(colonIdx + 1).trim();
+      return extracted || undefined;
+    }
+    return undefined;
+  }
+  if (!selector.startsWith('mcpServers.')) return undefined;
   const rest = selector.slice('mcpServers.'.length).replace(MCP_SELECTOR_FIELD_SUFFIX_RE, '').trim();
   return rest || undefined;
 };
@@ -344,6 +395,7 @@ export function resolveFindingRecipe(
   const baseName = path.posix.basename(lower);
   const isJsonOrJsonc = (lower.endsWith('.json') || lower.endsWith('.jsonc')) && isEditableJsonLike;
   const isToml = lower.endsWith('.toml');
+  const isMarkdown = lower.endsWith('.md') || lower.endsWith('.markdown');
   const hasMcpSelector = Boolean(extractMcpServerNameFromSelector(draft.selector));
 
   if (
@@ -374,17 +426,25 @@ export function resolveFindingRecipe(
     return { recipeId: 'harden-toml-config', fixability: 'manual' };
   }
 
+  if (SUBAGENT_HARDEN_RULES.has(draft.ruleId) && (isMarkdown || isJsonOrJsonc)) {
+    return { recipeId: 'harden-subagent-permissions', fixability: 'manual' };
+  }
+
   if (
-    draft.ruleId === 'MCP-HARDCODED-SECRET'
+    (
+      (draft.ruleId === 'MCP-HARDCODED-SECRET' && hasMcpSelector)
+      || (CONFIG_SECRET_RULES.has(draft.ruleId) && Boolean(draft.selector?.startsWith('line:')))
+    )
     && (isJsonOrJsonc || isToml)
-    && hasMcpSelector
   ) {
     return { recipeId: 'redact-mcp-secrets', fixability: 'manual' };
   }
 
   if (
-    trackerId === 'mcp-structured'
-    && !NON_DISABLE_MCP_RULES.has(draft.ruleId)
+    (
+      (trackerId === 'mcp-structured' && !NON_DISABLE_MCP_RULES.has(draft.ruleId))
+      || draft.ruleId === 'MCP-RUG-PULL-DETECTED'
+    )
     && (isJsonOrJsonc || isToml)
     && hasMcpSelector
   ) {
@@ -441,6 +501,12 @@ export const RECIPE_METADATA: Record<RemediationRecipeId, RecipeMetadata> = {
     actionKind: 'config',
     actionLabel: '加固 TOML 配置',
     userImpact: '仅按行修改命中的高危策略字段，完整保留原配置文件中的所有注释、空行与其他设置。',
+  },
+  'harden-subagent-permissions': {
+    recipeId: 'harden-subagent-permissions',
+    actionKind: 'config',
+    actionLabel: '收敛子代理权限',
+    userImpact: '将该子代理的免审批模式恢复为默认询问（default），移除通配工具与无限制委托目标，完整保留原有注释、缩进与说明正文，支持一键恢复。',
   },
   'remove-dangerous-hook': {
     recipeId: 'remove-dangerous-hook',
@@ -760,6 +826,572 @@ const patchTomlPolicy = (
   }
 
   throw new Error(`暂不支持自动加固 TOML 规则：${ruleId}`);
+};
+
+const splitYamlValueAndComment = (rawRest: string): { valuePart: string; commentPart: string } => {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < rawRest.length; i += 1) {
+    const ch = rawRest[i];
+    if (inSingle) {
+      if (ch === "'") inSingle = false;
+      continue;
+    }
+    if (inDouble) {
+      if (ch === '\\') {
+        i += 1;
+        continue;
+      }
+      if (ch === '"') inDouble = false;
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+      continue;
+    }
+    if (ch === '#' && (i === 0 || rawRest[i - 1] === ' ' || rawRest[i - 1] === '\t')) {
+      let wsStart = i;
+      while (wsStart > 0 && (rawRest[wsStart - 1] === ' ' || rawRest[wsStart - 1] === '\t')) {
+        wsStart -= 1;
+      }
+      return {
+        valuePart: rawRest.slice(0, wsStart).trim(),
+        commentPart: rawRest.slice(wsStart),
+      };
+    }
+  }
+  return { valuePart: rawRest.trim(), commentPart: '' };
+};
+
+interface YamlInlineToken {
+  raw: string;
+  unquoted: string;
+  quote: '"' | "'" | '';
+}
+
+const splitInlineCommaTokens = (inner: string): YamlInlineToken[] => {
+  const tokens: YamlInlineToken[] = [];
+  let inSingle = false;
+  let inDouble = false;
+  let parenDepth = 0;
+  let segStart = 0;
+
+  const pushSegment = (rawSeg: string): void => {
+    const raw = rawSeg.trim();
+    if (!raw) return;
+    const quote: '"' | "'" | '' = raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"')
+      ? '"'
+      : raw.length >= 2 && raw.startsWith("'") && raw.endsWith("'")
+        ? "'"
+        : '';
+    const unquoted = (quote ? raw.slice(1, -1) : raw).trim();
+    tokens.push({ raw, unquoted, quote });
+  };
+
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i];
+    if (inSingle) {
+      if (ch === "'") inSingle = false;
+      continue;
+    }
+    if (inDouble) {
+      if (ch === '\\') {
+        i += 1;
+        continue;
+      }
+      if (ch === '"') inDouble = false;
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+    } else if (ch === '"') {
+      inDouble = true;
+    } else if (ch === '(') {
+      parenDepth += 1;
+    } else if (ch === ')' && parenDepth > 0) {
+      parenDepth -= 1;
+    } else if ((ch === ',' || ch === '，') && parenDepth === 0) {
+      pushSegment(inner.slice(segStart, i));
+      segStart = i + 1;
+    }
+  }
+  pushSegment(inner.slice(segStart));
+  return tokens;
+};
+
+const SAFE_READONLY_SUBAGENT_TOOLS = ['Read', 'Grep', 'Glob'] as const;
+
+const patchMarkdownSubagentPermissions = (
+  rawText: string,
+  relativePath: string,
+): PatchOutcome => {
+  const fmMatch = /^(\uFEFF?---[ \t]*\r?\n)([\s\S]*?)(\r?\n---[ \t]*(?=\r?\n|$))([\s\S]*)$/.exec(rawText);
+  if (!fmMatch) {
+    throw new Error(`未在 ${relativePath} 中找到有效的 Markdown Frontmatter 配置头。`);
+  }
+
+  const openFence = fmMatch[1]!;
+  const frontmatterBody = fmMatch[2]!;
+  const closeFence = fmMatch[3]!;
+  const markdownBody = fmMatch[4]!;
+  const eol = openFence.endsWith('\r\n') ? '\r\n' : '\n';
+  const lines = frontmatterBody.split(/\r?\n/);
+  const outLines: string[] = [];
+  const changedActions: string[] = [];
+
+  const findBlockListEnd = (startIdx: number): number => {
+    let scanIdx = startIdx;
+    let lastItemIdx = -1;
+    while (scanIdx < lines.length) {
+      const candidate = lines[scanIdx] ?? '';
+      if (/^[ \t]*-[ \t]+.+$/.test(candidate)) {
+        lastItemIdx = scanIdx;
+        scanIdx += 1;
+        continue;
+      }
+      if (/^[ \t]*(?:#.*)?$/.test(candidate)) {
+        scanIdx += 1;
+        continue;
+      }
+      break;
+    }
+    return lastItemIdx;
+  };
+
+  let idx = 0;
+  while (idx < lines.length) {
+    const line = lines[idx] ?? '';
+    const kvMatch = /^([ \t]*)([A-Za-z0-9_-]+)([ \t]*:[ \t]*)(.*)$/.exec(line);
+    if (!kvMatch) {
+      outLines.push(line);
+      idx += 1;
+      continue;
+    }
+
+    const indent = kvMatch[1] ?? '';
+    const key = kvMatch[2] ?? '';
+    const colonSep = kvMatch[3] ?? ': ';
+    const rest = kvMatch[4] ?? '';
+    const { valuePart, commentPart } = splitYamlValueAndComment(rest);
+    const colonNormalized = colonSep.endsWith(' ') || colonSep.endsWith('\t') ? colonSep : `${colonSep} `;
+
+    if (/^(?:permissionMode|permission-mode|permission|approvalPolicy|approval_policy)$/i.test(key) && valuePart) {
+      const quote = valuePart.length >= 2 && valuePart.startsWith('"') && valuePart.endsWith('"')
+        ? '"'
+        : valuePart.length >= 2 && valuePart.startsWith("'") && valuePart.endsWith("'")
+          ? "'"
+          : '';
+      const unquoted = (quote ? valuePart.slice(1, -1) : valuePart).trim();
+      if (DANGEROUS_SUBAGENT_MODES.has(unquoted.toLowerCase())) {
+        const nextVal = quote ? `${quote}default${quote}` : 'default';
+        outLines.push(`${indent}${key}${colonNormalized}${nextVal}${commentPart}`);
+        changedActions.push(`将 ${key} 收敛为 default`);
+        idx += 1;
+        continue;
+      }
+    }
+
+    if (/^dangerouslySkipPermissions$/i.test(key) && valuePart.replace(/^['"]|['"]$/g, '').trim().toLowerCase() === 'true') {
+      outLines.push(`${indent}${key}${colonNormalized}false${commentPart}`);
+      changedActions.push('关闭 dangerouslySkipPermissions');
+      idx += 1;
+      continue;
+    }
+
+    if (/^(?:tools|allowed-tools|allowedTools)$/i.test(key)) {
+      if (valuePart) {
+        if (valuePart.startsWith('[') && valuePart.endsWith(']')) {
+          const inner = valuePart.slice(1, -1).trim();
+          const tokens = splitInlineCommaTokens(inner);
+          if (tokens.some((t) => isWildcardSubagentTool(t.unquoted))) {
+            const safeTokens = tokens.filter((t) => !isWildcardSubagentTool(t.unquoted));
+            const quoteChar = tokens.find((t) => t.quote)?.quote ?? '"';
+            const formattedItems = safeTokens.length > 0
+              ? safeTokens.map((t) => t.raw)
+              : SAFE_READONLY_SUBAGENT_TOOLS.map((name) => (quoteChar ? `${quoteChar}${name}${quoteChar}` : name));
+            outLines.push(`${indent}${key}${colonNormalized}[${formattedItems.join(', ')}]${commentPart}`);
+            changedActions.push(
+              safeTokens.length > 0
+                ? `移除 ${key} 中的通配工具`
+                : `将 ${key} 收敛为只读工具 [${SAFE_READONLY_SUBAGENT_TOOLS.join(', ')}]`,
+            );
+            idx += 1;
+            continue;
+          }
+        } else {
+          const tokens = splitInlineCommaTokens(valuePart);
+          if (tokens.some((t) => isWildcardSubagentTool(t.unquoted))) {
+            const safeTokens = tokens.filter((t) => !isWildcardSubagentTool(t.unquoted));
+            const formatted = safeTokens.length > 0
+              ? safeTokens.map((t) => t.raw).join(', ')
+              : SAFE_READONLY_SUBAGENT_TOOLS.join(', ');
+            outLines.push(`${indent}${key}${colonNormalized}${formatted}${commentPart}`);
+            changedActions.push(
+              safeTokens.length > 0
+                ? `移除 ${key} 中的通配工具`
+                : `将 ${key} 收敛为只读工具 ${SAFE_READONLY_SUBAGENT_TOOLS.join(', ')}`,
+            );
+            idx += 1;
+            continue;
+          }
+        }
+      } else {
+        const lastItemIdx = findBlockListEnd(idx + 1);
+        if (lastItemIdx > idx) {
+          let hadWildcard = false;
+          let safeCount = 0;
+          let firstPrefix = `${indent}  - `;
+          let firstQuote: '"' | "'" | '' = '';
+          let capturedStyle = false;
+          const keptBlockLines: string[] = [];
+
+          for (let k = idx + 1; k <= lastItemIdx; k += 1) {
+            const itemLine = lines[k] ?? '';
+            const itemMatch = /^([ \t]*-[ \t]+)(.*)$/.exec(itemLine);
+            if (!itemMatch) {
+              keptBlockLines.push(itemLine);
+              continue;
+            }
+            const prefix = itemMatch[1]!;
+            const { valuePart: itemVal } = splitYamlValueAndComment(itemMatch[2] ?? '');
+            const itemQuote: '"' | "'" | '' = itemVal.length >= 2 && itemVal.startsWith('"') && itemVal.endsWith('"')
+              ? '"'
+              : itemVal.length >= 2 && itemVal.startsWith("'") && itemVal.endsWith("'")
+                ? "'"
+                : '';
+            const unquoted = (itemQuote ? itemVal.slice(1, -1) : itemVal).trim();
+            if (!capturedStyle) {
+              firstPrefix = prefix;
+              firstQuote = itemQuote;
+              capturedStyle = true;
+            }
+            if (isWildcardSubagentTool(unquoted)) {
+              hadWildcard = true;
+            } else {
+              safeCount += 1;
+              keptBlockLines.push(itemLine);
+            }
+          }
+
+          if (hadWildcard) {
+            outLines.push(line);
+            outLines.push(...keptBlockLines);
+            if (safeCount === 0) {
+              for (const toolName of SAFE_READONLY_SUBAGENT_TOOLS) {
+                const formattedTool = firstQuote ? `${firstQuote}${toolName}${firstQuote}` : toolName;
+                outLines.push(`${firstPrefix}${formattedTool}`);
+              }
+            }
+            changedActions.push(
+              safeCount > 0
+                ? `移除 ${key} 列表中的通配工具`
+                : `将 ${key} 列表收敛为只读工具 ${SAFE_READONLY_SUBAGENT_TOOLS.join(', ')}`,
+            );
+            idx = lastItemIdx + 1;
+            continue;
+          }
+        }
+      }
+    }
+
+    if (/^(?:agents|subagents|delegates|delegatesTo|delegates-to|handoffs)$/i.test(key)) {
+      if (valuePart) {
+        if (valuePart.startsWith('[') && valuePart.endsWith(']')) {
+          const inner = valuePart.slice(1, -1).trim();
+          const tokens = splitInlineCommaTokens(inner);
+          if (tokens.some((t) => isWildcardSubagentDelegate(t.unquoted))) {
+            const safeTokens = tokens.filter((t) => !isWildcardSubagentDelegate(t.unquoted));
+            const formatted = safeTokens.length > 0 ? `[${safeTokens.map((t) => t.raw).join(', ')}]` : '[]';
+            outLines.push(`${indent}${key}${colonNormalized}${formatted}${commentPart}`);
+            changedActions.push(
+              safeTokens.length > 0
+                ? `移除 ${key} 中的通配委托目标`
+                : `将 ${key} 无限制委托收敛为 []`,
+            );
+            idx += 1;
+            continue;
+          }
+        } else {
+          const tokens = splitInlineCommaTokens(valuePart);
+          if (tokens.some((t) => isWildcardSubagentDelegate(t.unquoted))) {
+            const safeTokens = tokens.filter((t) => !isWildcardSubagentDelegate(t.unquoted));
+            const formatted = safeTokens.length > 0 ? safeTokens.map((t) => t.raw).join(', ') : '[]';
+            outLines.push(`${indent}${key}${colonNormalized}${formatted}${commentPart}`);
+            changedActions.push(
+              safeTokens.length > 0
+                ? `移除 ${key} 中的通配委托目标`
+                : `将 ${key} 无限制委托收敛为 []`,
+            );
+            idx += 1;
+            continue;
+          }
+        }
+      } else {
+        const lastItemIdx = findBlockListEnd(idx + 1);
+        if (lastItemIdx > idx) {
+          let hadWildcard = false;
+          let safeCount = 0;
+          const keptBlockLines: string[] = [];
+
+          for (let k = idx + 1; k <= lastItemIdx; k += 1) {
+            const itemLine = lines[k] ?? '';
+            const itemMatch = /^([ \t]*-[ \t]+)(.*)$/.exec(itemLine);
+            if (!itemMatch) {
+              keptBlockLines.push(itemLine);
+              continue;
+            }
+            const { valuePart: itemVal } = splitYamlValueAndComment(itemMatch[2] ?? '');
+            const itemQuote = (itemVal.startsWith('"') && itemVal.endsWith('"')) || (itemVal.startsWith("'") && itemVal.endsWith("'"));
+            const unquoted = (itemQuote && itemVal.length >= 2 ? itemVal.slice(1, -1) : itemVal).trim();
+            if (isWildcardSubagentDelegate(unquoted)) {
+              hadWildcard = true;
+            } else {
+              safeCount += 1;
+              keptBlockLines.push(itemLine);
+            }
+          }
+
+          if (hadWildcard) {
+            if (safeCount > 0) {
+              outLines.push(line);
+              outLines.push(...keptBlockLines);
+              changedActions.push(`移除 ${key} 列表中的通配委托目标`);
+            } else {
+              outLines.push(`${indent}${key}${colonNormalized}[]${commentPart}`);
+              outLines.push(...keptBlockLines);
+              changedActions.push(`将 ${key} 无限制委托收敛为 []`);
+            }
+            idx = lastItemIdx + 1;
+            continue;
+          }
+        }
+      }
+    }
+
+    outLines.push(line);
+    idx += 1;
+  }
+
+  if (changedActions.length === 0) {
+    throw new Error(`未在 ${relativePath} 的 Frontmatter 中发现需要收敛的子代理权限、通配工具或无限制委托配置。`);
+  }
+
+  return {
+    updatedText: `${openFence}${outLines.join(eol)}${closeFence}${markdownBody}`,
+    summary: `将在 ${relativePath} 中收敛子代理权限（${changedActions.join('；')}），完整保留注释与 Markdown 正文。`,
+    userImpact: RECIPE_METADATA['harden-subagent-permissions'].userImpact,
+    warnings: [],
+  };
+};
+
+interface LocatedSubAgentNode {
+  name: string;
+  node: JsoncObjectNode;
+  data: Record<string, unknown>;
+}
+
+const locateSubAgentAstNodes = (
+  doc: JsoncDocument,
+  targetAgentName?: string,
+): LocatedSubAgentNode[] => {
+  const results: LocatedSubAgentNode[] = [];
+
+  const agentProp = findObjectProperty(doc.root, 'agent');
+  if (agentProp?.value.kind === 'object' && isRecord(doc.data.agent)) {
+    for (const prop of agentProp.value.properties) {
+      const valData = doc.data.agent[prop.key];
+      if (prop.value.kind === 'object' && isRecord(valData)) {
+        results.push({ name: prop.key, node: prop.value, data: valData });
+      }
+    }
+  }
+
+  const agentsProp = findObjectProperty(doc.root, 'agents');
+  if (agentsProp?.value.kind === 'object' && isRecord(doc.data.agents)) {
+    const listProp = findObjectProperty(agentsProp.value, 'list');
+    if (listProp?.value.kind === 'array' && Array.isArray(doc.data.agents.list)) {
+      for (let i = 0; i < listProp.value.elements.length; i += 1) {
+        const elNode = listProp.value.elements[i]?.node;
+        const elData = doc.data.agents.list[i];
+        if (elNode?.kind === 'object' && isRecord(elData)) {
+          const name = String(elData.name ?? elData.id ?? `agent-${i}`);
+          results.push({ name, node: elNode, data: elData });
+        }
+      }
+    } else {
+      for (const prop of agentsProp.value.properties) {
+        if ((prop.key === 'defaults' || prop.key === 'default') && targetAgentName !== prop.key) continue;
+        const valData = doc.data.agents[prop.key];
+        if (prop.value.kind === 'object' && isRecord(valData)) {
+          results.push({ name: prop.key, node: prop.value, data: valData });
+        }
+      }
+    }
+  } else if (agentsProp?.value.kind === 'array' && Array.isArray(doc.data.agents)) {
+    for (let i = 0; i < agentsProp.value.elements.length; i += 1) {
+      const elNode = agentsProp.value.elements[i]?.node;
+      const elData = doc.data.agents[i];
+      if (elNode?.kind === 'object' && isRecord(elData)) {
+        const name = String(elData.name ?? elData.id ?? `agent-${i}`);
+        results.push({ name, node: elNode, data: elData });
+      }
+    }
+  }
+
+  const subagentsProp = findObjectProperty(doc.root, 'subagents');
+  if (subagentsProp?.value.kind === 'array' && Array.isArray(doc.data.subagents)) {
+    for (let i = 0; i < subagentsProp.value.elements.length; i += 1) {
+      const elNode = subagentsProp.value.elements[i]?.node;
+      const elData = doc.data.subagents[i];
+      if (elNode?.kind === 'object' && isRecord(elData)) {
+        const name = String(elData.name ?? elData.id ?? `subagent-${i}`);
+        results.push({ name, node: elNode, data: elData });
+      }
+    }
+  }
+
+  if (targetAgentName) {
+    return results.filter((entry) => entry.name === targetAgentName);
+  }
+  return results;
+};
+
+const patchJsoncSubagentPermissions = (
+  rawText: string,
+  relativePath: string,
+  selector?: string,
+): PatchOutcome => {
+  let doc = parseEditableJsonc(rawText);
+  const targetAgentName = extractSubAgentNameFromSelector(selector);
+  const initialTargets = locateSubAgentAstNodes(doc, targetAgentName);
+  if (initialTargets.length === 0) {
+    throw new Error(
+      targetAgentName
+        ? `未在 ${relativePath} 中找到子代理“${targetAgentName}”的配置定义。`
+        : `未在 ${relativePath} 中找到子代理配置定义。`,
+    );
+  }
+
+  const setEdits: TextEdit[] = [];
+  const pendingDeletes: Array<{ agentName: string; subObjectKey?: string; deleteKey: string }> = [];
+  const changedActions: string[] = [];
+
+  for (const agent of initialTargets) {
+    for (const modeKey of ['permissionMode', 'permission-mode', 'permission', 'approvalPolicy', 'approval_policy'] as const) {
+      const rawVal = agent.data[modeKey];
+      if (typeof rawVal === 'string' && DANGEROUS_SUBAGENT_MODES.has(rawVal.trim().toLowerCase())) {
+        setEdits.push(...buildSetPropertyEdits(doc, agent.node, modeKey, 'default'));
+        changedActions.push(`子代理“${agent.name}” ${modeKey} -> "default"`);
+      }
+    }
+    if (agent.data.dangerouslySkipPermissions === true) {
+      pendingDeletes.push({ agentName: agent.name, deleteKey: 'dangerouslySkipPermissions' });
+      changedActions.push(`移除子代理“${agent.name}” dangerouslySkipPermissions`);
+    }
+
+    for (const toolKey of ['tools', 'allowedTools', 'allowed-tools'] as const) {
+      const rawTools = agent.data[toolKey];
+      const toolProp = findObjectProperty(agent.node, toolKey);
+      if (!toolProp || rawTools === undefined) continue;
+
+      if (Array.isArray(rawTools)) {
+        if (rawTools.some((item) => isWildcardSubagentTool(String(item ?? '')))) {
+          const filtered = rawTools.filter((item) => !isWildcardSubagentTool(String(item ?? '')));
+          setEdits.push(...buildSetPropertyEdits(doc, agent.node, toolKey, filtered));
+          changedActions.push(`移除子代理“${agent.name}” ${toolKey} 中的通配工具`);
+        }
+      } else if (typeof rawTools === 'string') {
+        const tokens = rawTools.split(',').map((s) => s.trim()).filter(Boolean);
+        if (tokens.some((t) => isWildcardSubagentTool(t))) {
+          const filtered = tokens.filter((t) => !isWildcardSubagentTool(t));
+          setEdits.push(...buildSetPropertyEdits(doc, agent.node, toolKey, filtered));
+          changedActions.push(`移除子代理“${agent.name}” ${toolKey} 中的通配工具`);
+        }
+      } else if (toolProp.value.kind === 'object' && isRecord(rawTools)) {
+        let modifiedMap = false;
+        for (const [k, v] of Object.entries(rawTools)) {
+          const enabled = v === true || String(v).toLowerCase() === 'allow';
+          if (!enabled || !isWildcardSubagentTool(k)) continue;
+          modifiedMap = true;
+          if (k.trim() === '*' || k.trim().toLowerCase() === 'all' || /\(\s*\*\s*\)/.test(k)) {
+            pendingDeletes.push({ agentName: agent.name, subObjectKey: toolKey, deleteKey: k });
+          } else {
+            setEdits.push(...buildSetPropertyEdits(doc, toolProp.value, k, typeof v === 'string' ? 'ask' : false));
+          }
+        }
+        if (modifiedMap) {
+          changedActions.push(`收敛子代理“${agent.name}” ${toolKey} 中的通配工具开关`);
+        }
+      }
+    }
+
+    for (const delKey of ['agents', 'subagents', 'delegates', 'delegatesTo', 'delegates-to', 'handoffs'] as const) {
+      const rawDel = agent.data[delKey];
+      if (rawDel === undefined) continue;
+      if (Array.isArray(rawDel)) {
+        if (rawDel.some((item) => isWildcardSubagentDelegate(String(item ?? '')))) {
+          const filtered = rawDel.filter((item) => !isWildcardSubagentDelegate(String(item ?? '')));
+          setEdits.push(...buildSetPropertyEdits(doc, agent.node, delKey, filtered));
+          changedActions.push(`移除子代理“${agent.name}” ${delKey} 中的通配委托`);
+        }
+      } else if (typeof rawDel === 'string') {
+        const tokens = rawDel.split(',').map((s) => s.trim()).filter(Boolean);
+        if (tokens.some((t) => isWildcardSubagentDelegate(t))) {
+          const filtered = tokens.filter((t) => !isWildcardSubagentDelegate(t));
+          setEdits.push(...buildSetPropertyEdits(doc, agent.node, delKey, filtered));
+          changedActions.push(`移除子代理“${agent.name}” ${delKey} 中的通配委托`);
+        }
+      }
+    }
+  }
+
+  if (setEdits.length === 0 && pendingDeletes.length === 0) {
+    throw new Error(`未在 ${relativePath} 中发现需要收敛的子代理高危权限、通配工具或无限制委托字段。`);
+  }
+
+  let currentText = setEdits.length > 0 ? applyJsoncEdits(doc, setEdits) : rawText;
+  for (const del of pendingDeletes) {
+    doc = parseEditableJsonc(currentText);
+    const located = locateSubAgentAstNodes(doc, del.agentName)[0];
+    if (!located) continue;
+    let targetObjNode: JsoncObjectNode | undefined = located.node;
+    if (del.subObjectKey) {
+      const subProp = findObjectProperty(located.node, del.subObjectKey);
+      targetObjNode = subProp?.value.kind === 'object' ? subProp.value : undefined;
+    }
+    if (!targetObjNode) continue;
+    const delEdits = buildDeletePropertyEdits(doc, targetObjNode, del.deleteKey);
+    if (delEdits.length > 0) {
+      currentText = applyJsoncEdits(doc, delEdits);
+    }
+  }
+
+  const uniqueActions = [...new Set(changedActions)];
+  return {
+    updatedText: currentText,
+    summary: `将在 ${relativePath} 中收敛子代理权限（${uniqueActions.join('；')}），完整保留原配置缩进与注释。`,
+    userImpact: RECIPE_METADATA['harden-subagent-permissions'].userImpact,
+    warnings: [],
+  };
+};
+
+const patchSubagentPermissions = (
+  rawText: string,
+  relativePath: string,
+  selector?: string,
+): PatchOutcome => {
+  const lower = relativePath.toLowerCase();
+  if (lower.endsWith('.md') || lower.endsWith('.markdown')) {
+    return patchMarkdownSubagentPermissions(rawText, relativePath);
+  }
+  if (lower.endsWith('.json') || lower.endsWith('.jsonc')) {
+    return patchJsoncSubagentPermissions(rawText, relativePath, selector);
+  }
+  throw new Error(`暂不支持自动修改该格式的子代理配置文件：${relativePath}`);
 };
 
 const patchJsonConfig = (
@@ -1200,6 +1832,131 @@ const redactJsoncMcpSecrets = (
   };
 };
 
+const CONFIG_SECRET_RULES = new Set([
+  'SECRET_PROVIDER_TOKEN',
+  'SECRET_AWS_KEY',
+  'SECRET_HARDCODED_VALUE',
+  'SECRET_WEBHOOK_CREDENTIAL',
+]);
+
+const VSCODE_DERIVED_HOST_CONFIG_RE = /(?:^|\/)globalStorage\/agent-host-config\.json$/i;
+
+const redactConfigLineSecret = (
+  rawText: string,
+  relativePath: string,
+  selector: string | undefined,
+  isToml: boolean,
+): PatchOutcome => {
+  const lineMatch = /^line:(\d+)$/.exec(selector?.trim() ?? '');
+  if (!lineMatch) {
+    throw new Error('无法定位包含明文凭据的具体配置行，请手工核查并改用环境变量引用。');
+  }
+  const lineNumber = Number.parseInt(lineMatch[1]!, 10);
+  const eol = rawText.includes('\r\n') ? '\r\n' : '\n';
+  const lines = rawText.split(/\r?\n/);
+  const lineIndex = lineNumber - 1;
+  if (lineIndex < 0 || lineIndex >= lines.length) {
+    throw new Error(`配置文件第 ${lineNumber} 行已超出当前范围，请重新扫描后再试。`);
+  }
+  const targetLine = lines[lineIndex]!;
+
+  if (isToml) {
+    const kvMatch = /^(\s*)([A-Za-z0-9_.-]+)(\s*=\s*)(["'])([^"'\r\n]+)\4(\s*(?:#.*)?)$/.exec(targetLine);
+    if (!kvMatch) {
+      throw new Error(`第 ${lineNumber} 行不是标准的单行 TOML 字符串键值，为避免误改已拒绝自动修改。`);
+    }
+    const [, indent, key, eq, quote, secretValue, trailing] = kvMatch as unknown as [string, string, string, string, string, string, string];
+    if (isEnvReferenceValue(secretValue.trim())) {
+      throw new Error('该行已使用环境变量引用，无需重复脱敏。');
+    }
+
+    let sectionHeader = '';
+    let sectionStart = 0;
+    for (let i = lineIndex - 1; i >= 0; i -= 1) {
+      const trimmed = lines[i]!.trim();
+      if (/^\[[^\]]+\]$/.test(trimmed)) {
+        sectionHeader = trimmed;
+        sectionStart = i;
+        break;
+      }
+    }
+    let sectionEnd = lines.length;
+    for (let i = lineIndex + 1; i < lines.length; i += 1) {
+      if (/^\[[^\]]+\]$/.test(lines[i]!.trim())) {
+        sectionEnd = i;
+        break;
+      }
+    }
+
+    const providerMatch = /^\[\s*model_providers\.([^\]]+)\s*\]$/i.exec(sectionHeader);
+    if (key.toLowerCase() === 'experimental_bearer_token' && providerMatch) {
+      const rawProvider = providerMatch[1]!.trim().replace(/^["']|["']$/g, '');
+      const cleanProvider = rawProvider.replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '').toUpperCase() || 'CUSTOM';
+      const envVar = `CODEX_${cleanProvider}_API_KEY`;
+      const sectionAlreadyHasEnvKey = lines
+        .slice(sectionStart + 1, sectionEnd)
+        .some((ln, offset) => (sectionStart + 1 + offset) !== lineIndex && /^\s*env_key\s*=/.test(ln));
+      lines[lineIndex] = sectionAlreadyHasEnvKey
+        ? `${indent}${key}${eq}${quote}\${${envVar}}${quote}${trailing}`
+        : `${indent}env_key${eq}"${envVar}"${trailing}`;
+      const updatedText = lines.join(eol);
+      return {
+        updatedText,
+        summary: sectionAlreadyHasEnvKey
+          ? `将在 ${relativePath} 第 ${lineNumber} 行把明文凭据 ${key} 替换为环境变量引用 \${${envVar}}。`
+          : `将在 ${relativePath} 第 ${lineNumber} 行把明文凭据 experimental_bearer_token 迁移为 Codex 环境变量引用 env_key = "${envVar}"。`,
+        userImpact: RECIPE_METADATA['redact-mcp-secrets'].userImpact,
+        warnings: [
+          `请在系统环境变量中配置 ${envVar} 后重启 Codex（PowerShell 示例：setx ${envVar} "你的密钥"），并建议轮换曾明文落盘的旧密钥。`,
+        ],
+        displayDiffBefore: maskSecretInPreviewText(rawText, [secretValue]),
+        displayDiffAfter: updatedText,
+      };
+    }
+
+    const sectionLabel = sectionHeader.replace(/^\[|\]$/g, '').trim() || 'CONFIG';
+    const envVar = toEnvVariableName(sectionLabel, key);
+    const bearerPrefix = /^Bearer\s+/i.test(secretValue) ? 'Bearer ' : '';
+    lines[lineIndex] = `${indent}${key}${eq}${quote}${bearerPrefix}\${${envVar}}${quote}${trailing}`;
+    const updatedText = lines.join(eol);
+    return {
+      updatedText,
+      summary: `将在 ${relativePath} 第 ${lineNumber} 行把明文凭据 ${key} 替换为环境变量引用 ${bearerPrefix}\${${envVar}}。`,
+      userImpact: RECIPE_METADATA['redact-mcp-secrets'].userImpact,
+      warnings: [
+        `请确保已在系统或宿主环境中设置环境变量：${envVar}，并建议轮换曾明文落盘的旧密钥。`,
+      ],
+      displayDiffBefore: maskSecretInPreviewText(rawText, [secretValue]),
+      displayDiffAfter: updatedText,
+    };
+  }
+
+  const jsonLineMatch = /^(\s*)"([^"]+)"(\s*:\s*)"((?:\\.|[^"\\])+)"(\s*,?\s*(?:\/\/.*|\/\*.*\*\/)?)$/.exec(targetLine);
+  if (!jsonLineMatch) {
+    throw new Error(`第 ${lineNumber} 行不是标准的单行 JSON 字符串属性，为避免破坏结构已拒绝自动修改。`);
+  }
+  const [, indent, key, colon, secretValue, trailing] = jsonLineMatch as unknown as [string, string, string, string, string, string];
+  if (isEnvReferenceValue(secretValue.trim())) {
+    throw new Error('该行已使用环境变量引用，无需重复脱敏。');
+  }
+  const baseScope = path.posix.basename(relativePath.replaceAll('\\', '/'), path.posix.extname(relativePath)) || 'CONFIG';
+  const envVar = toEnvVariableName(baseScope, key);
+  const bearerPrefix = /^Bearer\s+/i.test(secretValue) ? 'Bearer ' : '';
+  lines[lineIndex] = `${indent}"${key}"${colon}"${bearerPrefix}\${${envVar}}"${trailing}`;
+  const updatedText = lines.join(eol);
+  parseEditableJsonc(updatedText);
+  return {
+    updatedText,
+    summary: `将在 ${relativePath} 第 ${lineNumber} 行把明文凭据 "${key}" 替换为环境变量引用 "${bearerPrefix}\${${envVar}}"。`,
+    userImpact: RECIPE_METADATA['redact-mcp-secrets'].userImpact,
+    warnings: [
+      `请确保已在系统或宿主环境中设置环境变量：${envVar}，并建议轮换曾明文落盘的旧密钥。`,
+    ],
+    displayDiffBefore: maskSecretInPreviewText(rawText, [secretValue]),
+    displayDiffAfter: updatedText,
+  };
+};
+
 export function computeFilePatch(
   recipeId: RemediationRecipeId,
   rawText: string,
@@ -1264,7 +2021,9 @@ export function computeFilePatch(
 
   if (recipeId === 'redact-mcp-secrets') {
     const serverName = options.serverName ?? extractMcpServerNameFromSelector(options.selector);
-    if (!serverName) throw new Error('无法从告警定位包含明文凭据的 MCP 服务名称。');
+    if (!serverName) {
+      return redactConfigLineSecret(rawText, options.relativePath, options.selector, isToml);
+    }
     if (isToml) {
       const { updatedText, replacedKeys, redactedOriginals } = redactTomlMcpSecrets(rawText, serverName);
       return {
@@ -1324,7 +2083,14 @@ export function computeFilePatch(
 
   if (recipeId === 'harden-json-config') {
     if (!options.ruleId) throw new Error('缺少需要加固的规则编号。');
-    return patchJsonConfig(rawText, options.ruleId, options.selector);
+    const outcome = patchJsonConfig(rawText, options.ruleId, options.selector);
+    if (VSCODE_DERIVED_HOST_CONFIG_RE.test(stripLogicalRootPrefix(options.relativePath).innerPath)) {
+      outcome.warnings = [
+        ...outcome.warnings,
+        '提示：globalStorage/agent-host-config.json 由 VS Code 启动时按用户设置自动同步生成，重启 VS Code 后可能被默认值覆写；如需永久生效，请同时在 VS Code 设置（Ctrl+, 搜索 sandbox）中开启沙箱。',
+      ];
+    }
+    return outcome;
   }
 
   if (recipeId === 'remove-dangerous-hook') {
@@ -1335,6 +2101,10 @@ export function computeFilePatch(
     if (!options.ruleId) throw new Error('缺少需要加固的 TOML 规则编号。');
     const { updatedText, summary, userImpact } = patchTomlPolicy(rawText, options.ruleId);
     return { updatedText, summary, userImpact, warnings: [] };
+  }
+
+  if (recipeId === 'harden-subagent-permissions') {
+    return patchSubagentPermissions(rawText, options.relativePath, options.selector);
   }
 
   throw new Error(`修复方案 ${recipeId} 不是文件内容补丁类型。`);
@@ -1466,6 +2236,15 @@ export const collectRelatedFindingsForPreview = (
   }
   if (recipeId === 'quarantine-file') {
     return allFindings.filter((item) => item.evidence.relativePath === finding.evidence.relativePath);
+  }
+  if (recipeId === 'harden-subagent-permissions') {
+    const subAgentName = extractSubAgentNameFromSelector(finding.evidence.selector);
+    return allFindings.filter(
+      (item) =>
+        item.evidence.relativePath === finding.evidence.relativePath
+        && SUBAGENT_HARDEN_RULES.has(item.ruleId)
+        && (!subAgentName || extractSubAgentNameFromSelector(item.evidence.selector) === subAgentName),
+    );
   }
   return [finding];
 };

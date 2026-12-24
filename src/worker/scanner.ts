@@ -10,6 +10,9 @@ import type {
   ExcludedExtensionArea,
   ExtensionAsset,
   Finding,
+  HookAsset,
+  InstructionAsset,
+  MemoryAsset,
   RiskCounts,
   ScanCategory,
   ScanOptions,
@@ -30,6 +33,10 @@ import {
   type PinningArtifact,
 } from './advanced-static';
 import {
+  buildAssetExposureSummary,
+  classifyInstructionAsset,
+  classifyMemoryAsset,
+  extractHooksFromConfig,
   extractHostDefaultPolicy,
   extractInstalledPluginsFromJson,
   extractMcpExtensionsFromConfig,
@@ -59,6 +66,7 @@ import {
 import { runOsvSupplyChainScan } from './osv-scanner';
 import { inferStandards } from './owasp-taxonomy';
 import { parseJsoncDocument } from './jsonc-patch';
+import { normalizePowerShellAndBatchText } from './ps-deobfuscate';
 import { resolveFindingRecipe } from './remediation-recipes';
 import {
   closeSharedScanCache,
@@ -81,6 +89,7 @@ import { loadRulePack } from './rule-pack-loader';
 import { stripLogicalRootPrefix } from './target-paths';
 import { parseToml } from './toml-lite';
 import { inspectWindowsFileAcl, MAX_WINDOWS_ACL_FILES_PER_SCAN } from './windows-acl';
+import { parseYamlLite } from './yaml-lite';
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_HASH_BYTES = 50 * 1024 * 1024;
@@ -112,17 +121,19 @@ const TEXT_EXTENSIONS = new Set([
   '.json', '.jsonc', '.jsonl', '.yaml', '.yml', '.toml', '.ini', '.conf', '.cfg',
   '.md', '.markdown', '.mdc', '.txt', '.pbtxt',
   '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts',
-  '.py', '.sh', '.bash', '.zsh', '.ps1', '.bat', '.cmd',
+  '.py', '.sh', '.bash', '.zsh', '.ps1', '.psm1', '.bat', '.cmd',
   '.log', '.env', '.xml', '.properties', '.pem', '.key',
 ]);
 
 const SOURCE_DATAFLOW_EXTENSIONS = new Set([
-  '.sh', '.bash', '.zsh', '.py', '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts', '.ps1',
+  '.sh', '.bash', '.zsh', '.py', '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts', '.ps1', '.psm1',
 ]);
 
 const EXECUTABLE_CODE_EXTENSIONS = new Set([
-  '.sh', '.bash', '.zsh', '.py', '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts', '.ps1', '.bat', '.cmd',
+  '.sh', '.bash', '.zsh', '.py', '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts', '.ps1', '.psm1', '.bat', '.cmd',
 ]);
+
+const POWERSHELL_OR_BATCH_EXTENSIONS = new Set(['.ps1', '.psm1', '.bat', '.cmd']);
 
 const CODE_ONLY_SKILL_RULES = new Set([
   'PATH_TRAVERSAL_ATTEMPT',
@@ -198,7 +209,32 @@ const LOW_PRIORITY_DIRECTORIES = new Set([
   'conversations', 'conversations_archive', 'backups', 'logs', 'debug', 'tmp', '.tmp', 'scratch', 'attachments', 'chats',
 ]);
 
-const SENSITIVE_PATH_RE = /config|credential|secret|token|password|\.env|auth(?:-profiles|\.json)?|device\.json|\.claude\.json/i;
+const SENSITIVE_BASENAME_RE = /^(?:\.env(?:\..+)?|\.claude\.json|openclaw\.json|mcp\.json|\.mcp\.json|mcp_config\.json|mcp_settings\.json|cline_mcp_settings\.json|claude_desktop_config\.json|agent-host-config\.json|settings\.json|exec-approvals\.json|auth(?:-profiles)?\.(?:json|toml|yaml|yml)|device\.json|id_(?:rsa|ed25519|ecdsa|dsa)|.*\.(?:pem|key|p12|pfx|jks|kdbx))$/i;
+const SENSITIVE_FILENAME_HINT_RE = /(?:config|credential|secret|token|password|apikey|api[_-]?key|auth(?:-profiles|\.json)?|device\.json|\.env(?:\.|$))/i;
+const SENSITIVE_DIR_SEGMENT_RE = /^(?:\.auth|auth|credentials?|secrets?|\.ssh|\.aws|\.gnupg)$/i;
+const NON_SENSITIVE_EXTENSION_CONTAINER_RE = /(?:^|\/)(?:plugins?|extensions?|skills?|node_modules|vendor|dist|build|assets|docs?|examples?|tests?|__tests__|locales?|i18n|themes?|icons?|images?)\//i;
+const SENSITIVE_FILE_EXT_RE = /\.(?:json|jsonc|toml|ya?ml|ini|cfg|conf|env|pem|key|p12|pfx|jks|kdbx|txt|db|sqlite|sqlite3)$/i;
+
+export const isSensitivePermissionPath = (relativePath: string): boolean => {
+  const normalized = relativePath.replaceAll('\\', '/').replace(/^\/+/, '');
+  if (!normalized) return false;
+  const segments = normalized.split('/').filter(Boolean);
+  const base = segments[segments.length - 1] ?? '';
+  if (!base) return false;
+
+  if (NON_SENSITIVE_EXTENSION_CONTAINER_RE.test(normalized)) {
+    return /^(?:\.env(?:\..+)?|.*\.(?:pem|key|p12|pfx|jks|kdbx))$/i.test(base);
+  }
+
+  if (SENSITIVE_BASENAME_RE.test(base)) return true;
+
+  const dirSegments = segments.slice(0, -1);
+  if (dirSegments.some((seg) => SENSITIVE_DIR_SEGMENT_RE.test(seg))) {
+    return SENSITIVE_FILE_EXT_RE.test(base) || !base.includes('.');
+  }
+
+  return SENSITIVE_FILENAME_HINT_RE.test(base) && (SENSITIVE_FILE_EXT_RE.test(base) || !base.includes('.'));
+};
 const DANGEROUS_COMMAND_RE = /curl\s+.*\|\s*(?:sh|bash|zsh|pwsh|powershell|iex)|wget\s+.*\|\s*(?:sh|bash|zsh|pwsh|powershell|iex)|(?:Invoke-WebRequest|Invoke-RestMethod|iwr|irm)\b.*\|\s*(?:iex|Invoke-Expression)|\bInvoke-Expression\b|\biex\s+|\beval\s+|base64\s+(?:-d|--decode)|-(?:e|enc|EncodedCommand)\s+[A-Za-z0-9+/=]{16,}|-ExecutionPolicy\s+Bypass|certutil\s+-urlcache|rm\s+-rf|chmod\s+777|osascript|\bnc\s+-|\b(?:python3?|node)(?:\.exe)?\s+-(?:c|e)\s+[^\n]{0,320}(?:https?:\/\/|urllib|requests\.|httpx\.|socket\b|fetch\s*\(|child_process|subprocess|os\.system|\beval\s*\(|\bexec\s*\(|base64|b64decode|fromCharCode|atob\s*\()/i;
 const HOOK_DATA_EXFIL_RE = /(?:(?:\bcat\b|\bhead\b|\btail\b|\bprintenv\b|\benv\b)[^\n]{0,160}\|\s*(?:curl|wget|nc|ncat|netcat)\b|\bcurl\b[^\n]{0,220}(?:--data(?:-binary|-raw|-urlencode)?|-d\s+@-|-d\s+[^\s]*(?:\$|\.(?:env|ssh|aws|npmrc|kube))|-F\s+[^\s]*@|--upload-file|-T\s+)[^\n]{0,160}https?:\/\/|\bwget\b[^\n]{0,200}(?:--post-file|--post-data)[^\n]{0,160}https?:\/\/|(?:curl|wget)[^\n]{0,220}(?:\.env\b|\.ssh\/|\.aws\/|\.npmrc\b|\.kube\/|id_rsa|credentials)[^\n]{0,160}https?:\/\/)/i;
 const SHELL_COMMANDS = new Set([
@@ -523,12 +559,13 @@ const toSkipSummary = (skipped: Map<SkipReason, number>): SkipSummary[] =>
   }));
 
 const isConfigPath = (relativePath: string): boolean =>
-  /(?:^|\/)(?:openclaw|opencode|config|settings|settings\.local|exec-approvals|agent-host-config|plugin-config|claude|codex|cursor)\.(?:json|jsonc|toml)$/i.test(relativePath)
+  /(?:^|\/)(?:openclaw|opencode|config|settings|settings\.local|hooks|exec-approvals|agent-host-config|plugin-config|claude|codex|cursor)\.(?:json|jsonc|toml|ya?ml)$/i.test(relativePath)
   || /(?:^|\/)(?:\.claude\.json|\.aider\.conf\.ya?ml)$/i.test(relativePath);
 
 const isMcpPath = (relativePath: string): boolean =>
-  /(?:^|\/)(?:\.?mcp|mcp_config|mcp_settings|cline_mcp_settings|roo_mcp_settings|claude_desktop_config|mcp-approvals|mcp-tool-list|opencode)\.(?:json|jsonc|toml)$/i.test(relativePath)
-  || /(?:^|\/)(?:mcps|connectors)\/[^/]+\.(?:json|jsonc|toml)$/i.test(relativePath)
+  /(?:^|\/)(?:\.?mcp|mcp_config|mcp_settings|cline_mcp_settings|roo_mcp_settings|claude_desktop_config|mcp-approvals|mcp-tool-list|opencode)\.(?:json|jsonc|toml|ya?ml)$/i.test(relativePath)
+  || /(?:^|\/)\.continue\/(?:config|mcpServers\/[^/]+)\.(?:ya?ml|json|jsonc)$/i.test(relativePath)
+  || /(?:^|\/)(?:mcps|connectors)\/[^/]+\.(?:json|jsonc|toml|ya?ml)$/i.test(relativePath)
   || /(?:^|\/)\.(?:cursor|vscode|codeium|trae|trae-cn|qoder|qoder-cn|workbuddy|gemini)\//i.test(relativePath) && /mcp/i.test(relativePath);
 
 const isMcpSourcePath = (relativePath: string): boolean =>
@@ -539,10 +576,11 @@ const isMemoryPath = (relativePath: string): boolean =>
 
 const isSkillPath = (relativePath: string, skillRoots: readonly string[]): boolean => {
   if (/(?:^|\/)(?:skills?|skill-src|buddy-skill-store)(?:\/|$)|(?:^|\/)SKILL\.md$/i.test(relativePath)) return true;
-  if (/(?:^|\/)(?:AGENTS|CLAUDE|GEMINI)\.md$/i.test(relativePath)) return true;
-  if (/(?:^|\/)\.github\/(?:copilot-instructions\.md|instructions\/[^/]+\.instructions\.md)$/i.test(relativePath)) return true;
-  if (/(?:^|\/)\.(?:cursorrules|windsurfrules|clinerules)$|\.mdc$/i.test(relativePath)) return true;
+  if (/(?:^|\/)(?:AGENTS|CLAUDE|GEMINI|CODEX)(?:\.(?:local|override))?\.md$/i.test(relativePath)) return true;
+  if (/(?:^|\/)\.github\/(?:copilot-instructions\.md|instructions\/.+\.instructions\.md)$/i.test(relativePath)) return true;
+  if (/(?:^|\/)\.(?:cursorrules|windsurfrules|clinerules|roorules)$|(?:^|\/)\.kiro\/steering\/.+\.md$|\.mdc$/i.test(relativePath)) return true;
   if (/(?:^|\/)(?:rules|commands|hooks|workflows|prompts|automations|agents)\//i.test(relativePath)) return true;
+  if (/\.(?:ps1|psm1|bat|cmd)$/i.test(relativePath)) return true;
   return skillRoots.some((root) => root === '' || relativePath === root || relativePath.startsWith(`${root}/`));
 };
 
@@ -695,6 +733,13 @@ const parseJsonc = (content: string): unknown => {
 const parseStructuredConfig = (content: string, filePath: string): unknown => {
   const ext = path.extname(filePath).toLowerCase();
   if (ext === '.toml') return parseToml(content);
+  if (ext === '.yaml' || ext === '.yml') {
+    const parsed = parseYamlLite(content);
+    if (parsed === undefined) {
+      throw new Error('YAML 配置文件无法安全解析');
+    }
+    return parsed;
+  }
   return parseJsonc(content);
 };
 
@@ -885,10 +930,15 @@ const analyzeMultiAgentConfig = (data: unknown, relativePath: string): FindingDr
   }
 
   if (disabled(at(data, 'sandbox.enabled'))) {
+    const isVsCodeDerivedHostConfig = /(?:^|\/)globalStorage\/agent-host-config\.json$/i.test(
+      stripLogicalRootPrefix(relativePath).innerPath,
+    );
     findings.push(structuredFinding(
       'CFG-CLAUDE-SANDBOX-DISABLED', 'high', 'configuration', '智能体沙箱隔离被显式关闭',
       '关闭 sandbox.enabled 后，命令执行将直接暴露宿主文件系统和网络。',
-      '启用 sandbox.enabled: true，并限制可写目录与外联域名。',
+      isVsCodeDerivedHostConfig
+        ? '建议启用 sandbox.enabled；注意 globalStorage/agent-host-config.json 为 VS Code 启动时自动同步的派生配置，如需永久生效请同时在 VS Code 设置（Ctrl+, 搜索 sandbox）中开启沙箱。'
+        : '启用 sandbox.enabled: true，并限制可写目录与外联域名。',
       relativePath, 'sandbox.enabled', '检测到 sandbox.enabled 为关闭状态。',
     ));
   }
@@ -930,6 +980,8 @@ const analyzeMultiAgentConfig = (data: unknown, relativePath: string): FindingDr
     'cascade.autoExecute',
     'agent.autoApprove',
     'yoloMode',
+    'yes-always',
+    'yes_always',
   ];
   const matchedIdeAutoApprove = ideAutoApproveKeys.find((key) => truthy(at(data, key)));
   if (matchedIdeAutoApprove) findings.push(structuredFinding(
@@ -991,33 +1043,40 @@ const collectNamedServerMap = (
   return results;
 };
 
+const collectNamedServerEntries = (
+  sectionValue: unknown,
+  prefix = '',
+): Array<[string, Record<string, unknown>]> => {
+  if (Array.isArray(sectionValue)) {
+    const results: Array<[string, Record<string, unknown>]> = [];
+    sectionValue.forEach((raw, index) => {
+      const server = recordOf(raw);
+      if (!server) return;
+      const rawName = String(server.name ?? server.id ?? server.url ?? `server-${index}`).trim() || `server-${index}`;
+      results.push([prefix ? `${prefix}/${rawName}` : rawName, server]);
+    });
+    return results;
+  }
+  return collectNamedServerMap(sectionValue, prefix);
+};
+
 const serverEntries = (data: unknown): Array<[string, Record<string, unknown>]> => {
   const root = recordOf(data);
   if (!root) return [];
   const collected: Array<[string, Record<string, unknown>]> = [];
 
   for (const key of ['mcpServers', 'mcp_servers', 'context_servers'] as const) {
-    collected.push(...collectNamedServerMap(root[key]));
+    collected.push(...collectNamedServerEntries(root[key]));
   }
 
-  if (Array.isArray(root.servers)) {
-    root.servers.forEach((value, index) => {
-      const server = recordOf(value);
-      if (server) collected.push([String(server.name ?? server.url ?? `server-${index}`), server]);
-    });
-  } else if (recordOf(root.servers)) {
-    collected.push(...collectNamedServerMap(root.servers));
+  if (Array.isArray(root.servers) || recordOf(root.servers)) {
+    collected.push(...collectNamedServerEntries(root.servers));
   }
 
   const nestedMcp = recordOf(root.mcp);
   if (nestedMcp) {
-    if (Array.isArray(nestedMcp.servers)) {
-      nestedMcp.servers.forEach((value, index) => {
-        const server = recordOf(value);
-        if (server) collected.push([String(server.name ?? server.url ?? `server-${index}`), server]);
-      });
-    } else if (recordOf(nestedMcp.servers)) {
-      collected.push(...collectNamedServerMap(nestedMcp.servers));
+    if (Array.isArray(nestedMcp.servers) || recordOf(nestedMcp.servers)) {
+      collected.push(...collectNamedServerEntries(nestedMcp.servers));
     } else {
       for (const [key, value] of Object.entries(nestedMcp)) {
         const candidate = recordOf(value);
@@ -1032,7 +1091,7 @@ const serverEntries = (data: unknown): Array<[string, Record<string, unknown>]> 
       const projectRecord = recordOf(projectValue);
       if (!projectRecord) continue;
       const label = path.basename(projectKey.replaceAll('\\', '/')) || 'project';
-      collected.push(...collectNamedServerMap(projectRecord.mcpServers, `project:${label}`));
+      collected.push(...collectNamedServerEntries(projectRecord.mcpServers, `project:${label}`));
     }
   }
 
@@ -1278,7 +1337,7 @@ interface ZipEntry {
 }
 
 const ZIP_SCRIPT_TEXT_EXTS = new Set([
-  '.sh', '.bash', '.zsh', '.py', '.js', '.mjs', '.cjs', '.ts', '.ps1', '.bat', '.cmd',
+  '.sh', '.bash', '.zsh', '.py', '.js', '.mjs', '.cjs', '.ts', '.ps1', '.psm1', '.bat', '.cmd',
 ]);
 const MAX_ZIP_SCRIPT_ENTRIES = 16;
 const MAX_ZIP_SCRIPT_ENTRY_BYTES = 64 * 1024;
@@ -1402,7 +1461,10 @@ const analyzeZipStructure = (
         if (inflated) {
           inspectedScripts += 1;
           totalScriptBytes += inflated.length;
-          const text = inflated.toString('utf8');
+          const rawEntryText = inflated.toString('utf8');
+          const text = POWERSHELL_OR_BATCH_EXTENSIONS.has(entryExt)
+            ? normalizePowerShellAndBatchText(rawEntryText, entryExt)
+            : rawEntryText;
           const entryDrafts = textRuleFindings(
             text,
             normalized,
@@ -1615,9 +1677,11 @@ const addDrafts = (
   trackerId: string,
   isEditableJsonLike = true,
   skillRoots: readonly string[] = [],
+  disabledRuleSet?: ReadonlySet<string>,
 ): void => {
   const analyzer = trackers.find((item) => item.id === trackerId);
   for (const draft of drafts) {
+    if (disabledRuleSet?.has(draft.ruleId)) continue;
     const key = `${draft.ruleId}:${draft.relativePath}:${draft.selector ?? ''}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -1763,6 +1827,9 @@ export async function scanTarget(
   const skillFileDigests = new Map<string, string[]>();
   const inventoryAgents: SubAgentAsset[] = [];
   const inventoryExtensions: ExtensionAsset[] = [];
+  const inventoryHooks: HookAsset[] = [];
+  const inventoryInstructions: InstructionAsset[] = [];
+  const inventoryMemories: MemoryAsset[] = [];
   const observedMcpRecords: ObservedMcpRecord[] = [];
   const hostDefaultPolicies: HostDefaultPolicy[] = [];
   const extensionScannedFiles = new Map<string, number>();
@@ -2076,7 +2143,7 @@ export async function scanTarget(
           sessionAnalyzer.objectsScanned += 1;
           filesScanned += 1;
           for (const d of cachedEntry.drafts) {
-            addDrafts([d.draft], findings, seen, analyzers, d.trackerId, d.isStrictJson);
+            addDrafts([d.draft], findings, seen, analyzers, d.trackerId, d.isStrictJson, skillRoots, disabledRuleSet);
           }
           if (cachedEntry.snippet) snippetsByPath.set(relativePath, cachedEntry.snippet);
           emitProgressForIndex(index);
@@ -2114,7 +2181,7 @@ export async function scanTarget(
           },
         );
         const beforeSessionFindings = findings.length;
-        addDrafts(sessionDrafts, findings, seen, analyzers, sessionAnalyzer.id);
+        addDrafts(sessionDrafts, findings, seen, analyzers, sessionAnalyzer.id, true, skillRoots, disabledRuleSet);
         let storedSnippet: string | undefined;
         if (findings.length > beforeSessionFindings && sessionText.length <= 65_536) {
           storedSnippet = sessionText;
@@ -2157,7 +2224,7 @@ export async function scanTarget(
             totalObfuscatedDecoded += cachedEntry.astStats.obfuscated;
           }
           for (const d of cachedEntry.drafts) {
-            addDrafts([d.draft], findings, seen, analyzers, d.trackerId, d.isStrictJson);
+            addDrafts([d.draft], findings, seen, analyzers, d.trackerId, d.isStrictJson, skillRoots, disabledRuleSet);
           }
           emitProgressForIndex(index);
           continue;
@@ -2181,8 +2248,11 @@ export async function scanTarget(
           manifestContents.push({ relativePath, content: extText });
         }
         const capturedDrafts: CachedFileAnalysis['drafts'] = [];
+        const normalizedExtText = POWERSHELL_OR_BATCH_EXTENSIONS.has(extension)
+          ? normalizePowerShellAndBatchText(extText, extension)
+          : extText;
         const needsExtDataflow = SOURCE_DATAFLOW_EXTENSIONS.has(extension);
-        const extAst = analyzeCodeFileAstUnified(extText, relativePath, needsExtDataflow);
+        const extAst = analyzeCodeFileAstUnified(normalizedExtText, relativePath, needsExtDataflow);
         let astStatsRecord: CachedFileAnalysis['astStats'];
         if (extAst.usedAst) {
           astPrecisionAnalyzer.objectsDiscovered += 1;
@@ -2207,15 +2277,15 @@ export async function scanTarget(
             ...(extAst.usedAst ? { excludeRuleIds: extAst.authoritativeRules } : {}),
           },
         );
-        addDrafts(extTextDrafts, findings, seen, analyzers, extCodeAnalyzer.id);
+        addDrafts(extTextDrafts, findings, seen, analyzers, extCodeAnalyzer.id, true, skillRoots, disabledRuleSet);
         for (const d of extTextDrafts) capturedDrafts.push({ trackerId: extCodeAnalyzer.id, isStrictJson: true, draft: d });
         if (extAst.findings.length > 0) {
-          addDrafts(extAst.findings, findings, seen, analyzers, astPrecisionAnalyzer.id);
+          addDrafts(extAst.findings, findings, seen, analyzers, astPrecisionAnalyzer.id, true, skillRoots, disabledRuleSet);
           for (const d of extAst.findings) capturedDrafts.push({ trackerId: astPrecisionAnalyzer.id, isStrictJson: true, draft: d });
         }
         if (needsExtDataflow) {
-          const extDataflow = extAst.dataflowFindings ?? analyzeSourceDataflow(extText, relativePath);
-          addDrafts(extDataflow, findings, seen, analyzers, extCodeAnalyzer.id);
+          const extDataflow = extAst.dataflowFindings ?? analyzeSourceDataflow(normalizedExtText, relativePath);
+          addDrafts(extDataflow, findings, seen, analyzers, extCodeAnalyzer.id, true, skillRoots, disabledRuleSet);
           for (const d of extDataflow) capturedDrafts.push({ trackerId: extCodeAnalyzer.id, isStrictJson: true, draft: d });
         }
         if (scanCache && cacheKey && beforeSnap) {
@@ -2231,7 +2301,14 @@ export async function scanTarget(
         continue;
       }
 
-      if (SENSITIVE_PATH_RE.test(relativePath)) {
+      const instructionAsset = classifyInstructionAsset(relativePath, stats.size);
+      if (instructionAsset) {
+        inventoryInstructions.push(instructionAsset);
+      }
+      const memoryCandidate = classifyMemoryAsset(relativePath, stats.size, false);
+      let contentInspected = false;
+
+      if (isSensitivePermissionPath(relativePath)) {
         const permissionAnalyzer = analyzerById.get('filesystem-permissions')!;
         permissionAnalyzer.objectsDiscovered += 1;
         permissionAnalyzer.objectsScanned += 1;
@@ -2242,7 +2319,7 @@ export async function scanTarget(
           relativePath, selector: 'filesystem.permissions', summary: '检测到 group 或 other 账户可访问该文件。',
           fixability: 'safe',
           recipeId: 'tighten-file-permissions',
-        }], findings, seen, analyzers, 'filesystem-permissions');
+        }], findings, seen, analyzers, 'filesystem-permissions', true, skillRoots, disabledRuleSet);
         if (process.platform === 'win32') {
           if (windowsAclChecksUsed < MAX_WINDOWS_ACL_FILES_PER_SCAN) {
             windowsAclChecksUsed += 1;
@@ -2262,7 +2339,7 @@ export async function scanTarget(
                   selector: 'filesystem.permissions',
                   summary: aclResult.assessment.summary,
                   fixability: 'manual',
-                }], findings, seen, analyzers, 'filesystem-permissions');
+                }], findings, seen, analyzers, 'filesystem-permissions', true, skillRoots, disabledRuleSet);
               }
             } else {
               permissionAnalyzer.status = 'degraded';
@@ -2291,6 +2368,7 @@ export async function scanTarget(
         if (cachedEntry.observedMcp?.length) observedMcpRecords.push(...cachedEntry.observedMcp);
         if (cachedEntry.hostDefaultPolicy) hostDefaultPolicies.push(cachedEntry.hostDefaultPolicy);
         if (cachedEntry.structuredSubAgents?.length) inventoryAgents.push(...cachedEntry.structuredSubAgents);
+        if (cachedEntry.hooks?.length) inventoryHooks.push(...cachedEntry.hooks);
         if (cachedEntry.mcpExtensions?.length) inventoryExtensions.push(...cachedEntry.mcpExtensions);
         if (cachedEntry.mcpComponents?.length) mcpComponents.push(...cachedEntry.mcpComponents);
         if (cachedEntry.pinningArtifacts?.length) pinningArtifacts.push(...cachedEntry.pinningArtifacts);
@@ -2303,13 +2381,17 @@ export async function scanTarget(
           }
         }
         for (const d of cachedEntry.drafts) {
-          addDrafts([d.draft], findings, seen, analyzers, d.trackerId, d.isStrictJson, skillRoots);
+          addDrafts([d.draft], findings, seen, analyzers, d.trackerId, d.isStrictJson, skillRoots, disabledRuleSet);
         }
         if (cachedEntry.snippet) snippetsByPath.set(relativePath, cachedEntry.snippet);
         if (cachedEntry.skipReason) addSkip(inventory.skipped, cachedEntry.skipReason);
         if (cachedEntry.deepObjectDiscovered) {
           deep.objectsDiscovered += 1;
           if (cachedEntry.deepObjectReason) deep.reasons.add(cachedEntry.deepObjectReason);
+        }
+        contentInspected = Boolean(cachedEntry.contentInspected ?? (cachedEntry.inspected && textPath));
+        if (memoryCandidate) {
+          inventoryMemories.push({ ...memoryCandidate, inspected: contentInspected });
         }
         if (inspected || cachedEntry.inspected) filesScanned += 1;
         emitProgressForIndex(index);
@@ -2328,7 +2410,7 @@ export async function scanTarget(
       };
       const recordDrafts = (drafts: FindingDraft[], trackerId: string, isEditableJsonLike = true): void => {
         if (drafts.length === 0) return;
-        addDrafts(drafts, findings, seen, analyzers, trackerId, isEditableJsonLike, skillRoots);
+        addDrafts(drafts, findings, seen, analyzers, trackerId, isEditableJsonLike, skillRoots, disabledRuleSet);
         if (shouldCacheMiss) {
           for (const draft of drafts) {
             cacheRecord.drafts.push({ trackerId, isStrictJson: isEditableJsonLike, draft });
@@ -2401,10 +2483,11 @@ export async function scanTarget(
             const entries = sqliteTextEntries(filePath);
             memorySqlite.objectsScanned += 1;
             inspected = true;
+            contentInspected = true;
             for (const sqlEntry of entries) {
               const drafts = textRuleFindings(sqlEntry.value, relativePath, skillRoots, activeRulePack.rules, new Set<RuleScope>(['memory', 'any']))
                 .map((draft) => ({ ...draft, selector: sqlEntry.selector }));
-              addDrafts(drafts, findings, seen, analyzers, 'memory-sqlite');
+              addDrafts(drafts, findings, seen, analyzers, 'memory-sqlite', true, skillRoots, disabledRuleSet);
             }
           } catch {
             addSkip(inventory.skipped, 'parse-error');
@@ -2432,6 +2515,9 @@ export async function scanTarget(
           cacheRecord.analyzerBumps = diffAnalyzerSnapshots(beforeSnap).filter((b) => b.id !== 'deep-yara-ast');
           scanCache!.queueFilePut(cacheKey, stats.mtimeMs, stats.size, cacheRecord);
         }
+        if (memoryCandidate) {
+          inventoryMemories.push({ ...memoryCandidate, inspected: contentInspected });
+        }
         if (inspected) filesScanned += 1;
         emitProgressForIndex(index);
         continue;
@@ -2447,6 +2533,9 @@ export async function scanTarget(
               analyzer.reasons.add('至少一个目标文件超过快速内容检查预算');
             }
           }
+          if (memoryCandidate) {
+            inventoryMemories.push({ ...memoryCandidate, inspected: false });
+          }
           if (inspected) filesScanned += 1;
           emitProgressForIndex(index);
           continue;
@@ -2461,11 +2550,16 @@ export async function scanTarget(
           }
         } catch {
           addSkip(inventory.skipped, 'unreadable');
+          if (memoryCandidate) {
+            inventoryMemories.push({ ...memoryCandidate, inspected: false });
+          }
           if (inspected) filesScanned += 1;
           continue;
         }
         inspected = true;
+        contentInspected = true;
         cacheRecord.inspected = true;
+        cacheRecord.contentInspected = true;
 
         const baseLower = path.basename(filePath).toLowerCase();
         if (['package.json', 'package-lock.json', 'requirements.txt', 'pyproject.toml', 'uv.lock', 'poetry.lock'].includes(baseLower)) {
@@ -2482,6 +2576,10 @@ export async function scanTarget(
           unicodeAnalyzer.objectsScanned += 1;
           recordDrafts(analyzeUnicodePoisoning(content, relativePath, unicodeCategory), unicodeAnalyzer.id);
         }
+
+        const normalizedScriptContent = POWERSHELL_OR_BATCH_EXTENSIONS.has(extension)
+          ? normalizePowerShellAndBatchText(content, extension)
+          : content;
 
         if (skillPath) {
           const subAgentResult = extractSubAgentFromMarkdown(content, relativePath);
@@ -2512,7 +2610,7 @@ export async function scanTarget(
           analyzer.objectsScanned += 1;
           const needsSkillDataflow = !isTestOrEvalFile && SOURCE_DATAFLOW_EXTENSIONS.has(extension);
           const skillAst = !isTestOrEvalFile && EXECUTABLE_CODE_EXTENSIONS.has(extension)
-            ? analyzeCodeFileAstUnified(content, relativePath, needsSkillDataflow)
+            ? analyzeCodeFileAstUnified(normalizedScriptContent, relativePath, needsSkillDataflow)
             : null;
           if (skillAst?.usedAst) {
             astPrecisionAnalyzer.objectsDiscovered += 1;
@@ -2528,7 +2626,7 @@ export async function scanTarget(
           }
           recordDrafts(
             textRuleFindings(
-              skillAst?.usedAst ? skillAst.maskedSource : content,
+              skillAst?.usedAst ? skillAst.maskedSource : normalizedScriptContent,
               relativePath,
               skillRoots,
               skillRules,
@@ -2544,7 +2642,7 @@ export async function scanTarget(
           if (needsSkillDataflow) {
             dataflowAnalyzer.objectsDiscovered += 1;
             dataflowAnalyzer.objectsScanned += 1;
-            const dfFindings = skillAst?.dataflowFindings ?? analyzeSourceDataflow(content, relativePath);
+            const dfFindings = skillAst?.dataflowFindings ?? analyzeSourceDataflow(normalizedScriptContent, relativePath);
             recordDrafts(dfFindings, dataflowAnalyzer.id);
           }
         }
@@ -2560,7 +2658,7 @@ export async function scanTarget(
           mcpAnalyzer.objectsScanned += 1;
           const mcpTextRules = activeRulePack.rules.filter((rule) => rule.scope === 'mcp');
           recordDrafts(
-            textRuleFindings(content, relativePath, skillRoots, mcpTextRules, new Set<RuleScope>(['mcp']), { forceMatchAllowedScopes: true }),
+            textRuleFindings(normalizedScriptContent, relativePath, skillRoots, mcpTextRules, new Set<RuleScope>(['mcp']), { forceMatchAllowedScopes: true }),
             mcpAnalyzer.id,
             false,
           );
@@ -2568,15 +2666,15 @@ export async function scanTarget(
         const secretAnalyzer = analyzerById.get('secret-signature')!;
         secretAnalyzer.objectsDiscovered += 1;
         secretAnalyzer.objectsScanned += 1;
-        recordDrafts(textRuleFindings(content, relativePath, skillRoots, anyRules, new Set<RuleScope>(['any'])), secretAnalyzer.id);
+        recordDrafts(textRuleFindings(normalizedScriptContent, relativePath, skillRoots, anyRules, new Set<RuleScope>(['any'])), secretAnalyzer.id);
 
         const threatAnalyzer = analyzerById.get('threat-intelligence')!;
         threatAnalyzer.objectsDiscovered += 1;
         threatAnalyzer.objectsScanned += 1;
         if (!isTestOrEvalFile) {
-          const lowerContent = content.toLowerCase();
+          const lowerContent = normalizedScriptContent.toLowerCase();
           const maliciousDomain = KNOWN_MALICIOUS_DOMAINS.find((domain) => lowerContent.includes(domain));
-          const c2Address = KNOWN_C2_ADDRESSES.find((address) => content.includes(address));
+          const c2Address = KNOWN_C2_ADDRESSES.find((address) => normalizedScriptContent.includes(address));
           if (maliciousDomain || c2Address) recordDrafts([{
             ruleId: 'IOC-KNOWN-MALICIOUS-INFRASTRUCTURE', severity: 'high', category: skillPath ? 'skill' : 'configuration',
             title: '文件引用了已知恶意基础设施', explanation: '该地址与恶意载荷分发、远程控制或数据外传活动有关。',
@@ -2612,27 +2710,41 @@ export async function scanTarget(
         if (configPath || mcpPath) {
           let data: unknown;
           const lowerFile = filePath.toLowerCase();
-          let editableJsonLike = !(lowerFile.endsWith('.json') || lowerFile.endsWith('.jsonc'));
-          if (lowerFile.endsWith('.json') || lowerFile.endsWith('.jsonc')) {
-            try { parseJsoncDocument(content); editableJsonLike = true; } catch { editableJsonLike = false; }
+          const isYamlConfig = lowerFile.endsWith('.yaml') || lowerFile.endsWith('.yml');
+          let editableJsonLike = !isYamlConfig && !(lowerFile.endsWith('.json') || lowerFile.endsWith('.jsonc'));
+          const trimmedContent = content.replace(/^\uFEFF/, '').trim();
+          if (trimmedContent.length === 0) {
+            data = {};
+            editableJsonLike = !isYamlConfig;
+          } else {
+            if (lowerFile.endsWith('.json') || lowerFile.endsWith('.jsonc')) {
+              try { parseJsoncDocument(content); editableJsonLike = true; } catch { editableJsonLike = false; }
+            }
+            try { data = parseStructuredConfig(content, filePath); }
+            catch {
+              addSkip(inventory.skipped, 'parse-error');
+              cacheRecord.skipReason = 'parse-error';
+              if (configPath) {
+                const analyzer = analyzerById.get('configuration-structured')!;
+                analyzer.objectsDiscovered += 1;
+                analyzer.status = 'degraded';
+                analyzer.reasons.add('至少一个配置文件无法结构化解析');
+              }
+              if (mcpPath) {
+                const analyzer = analyzerById.get('mcp-structured')!;
+                analyzer.objectsDiscovered += 1;
+                analyzer.status = 'degraded';
+                analyzer.reasons.add('至少一个 MCP 配置无法结构化解析');
+              }
+              data = undefined;
+            }
           }
-          try { data = parseStructuredConfig(content, filePath); }
-          catch {
-            addSkip(inventory.skipped, 'parse-error');
-            cacheRecord.skipReason = 'parse-error';
-            if (configPath) {
-              const analyzer = analyzerById.get('configuration-structured')!;
-              analyzer.objectsDiscovered += 1;
-              analyzer.status = 'degraded';
-              analyzer.reasons.add('至少一个配置文件无法结构化解析');
+          if (data !== undefined) {
+            const extractedHooks = extractHooksFromConfig(data, relativePath);
+            if (extractedHooks.length > 0) {
+              inventoryHooks.push(...extractedHooks);
+              cacheRecord.hooks = extractedHooks;
             }
-            if (mcpPath) {
-              const analyzer = analyzerById.get('mcp-structured')!;
-              analyzer.objectsDiscovered += 1;
-              analyzer.status = 'degraded';
-              analyzer.reasons.add('至少一个 MCP 配置无法结构化解析');
-            }
-            data = undefined;
           }
           if (data !== undefined && configPath) {
             const analyzer = analyzerById.get('configuration-structured')!;
@@ -2656,7 +2768,7 @@ export async function scanTarget(
               agentDefAnalyzer.objectsScanned += structuredSubAgents.agents.length;
               inventoryAgents.push(...structuredSubAgents.agents);
               cacheRecord.structuredSubAgents = structuredSubAgents.agents;
-              recordDrafts(structuredSubAgents.findings, agentDefAnalyzer.id);
+              recordDrafts(structuredSubAgents.findings, agentDefAnalyzer.id, editableJsonLike);
             }
           }
           if (
@@ -2723,6 +2835,9 @@ export async function scanTarget(
         scanCache!.queueFilePut(cacheKey, stats.mtimeMs, stats.size, cacheRecord);
       }
 
+      if (memoryCandidate) {
+        inventoryMemories.push({ ...memoryCandidate, inspected: contentInspected });
+      }
       if (inspected) filesScanned += 1;
       emitProgressForIndex(index);
     }
@@ -2741,18 +2856,18 @@ export async function scanTarget(
   const metadataAnalyzer = analyzerById.get('skill-metadata')!;
   metadataAnalyzer.objectsDiscovered = skillRoots.length;
   metadataAnalyzer.objectsScanned = skillRoots.length;
-  addDrafts(skillPkgDrafts, findings, seen, analyzers, metadataAnalyzer.id);
+  addDrafts(skillPkgDrafts, findings, seen, analyzers, metadataAnalyzer.id, true, skillRoots, disabledRuleSet);
 
   const leastPrivilegeAnalyzer = analyzerById.get('skill-least-privilege')!;
   leastPrivilegeAnalyzer.objectsDiscovered = skillRoots.length;
   leastPrivilegeAnalyzer.objectsScanned = skillRoots.length;
-  addDrafts(leastPrivDrafts, findings, seen, analyzers, leastPrivilegeAnalyzer.id, true, skillRoots);
+  addDrafts(leastPrivDrafts, findings, seen, analyzers, leastPrivilegeAnalyzer.id, true, skillRoots, disabledRuleSet);
 
   const supplyChainStaticAnalyzer = analyzerById.get('supply-chain-static')!;
   const allRelPaths = inventory.items.map((item) => item.relativePath);
   supplyChainStaticAnalyzer.objectsDiscovered = manifestContents.length + allRelPaths.filter((p) => /\.(?:pyc|pyo|pyd|wasm)$/i.test(p)).length;
   supplyChainStaticAnalyzer.objectsScanned = supplyChainStaticAnalyzer.objectsDiscovered;
-  addDrafts(analyzeSupplyChainArtifacts(allRelPaths, manifestContents, skillRoots), findings, seen, analyzers, supplyChainStaticAnalyzer.id);
+  addDrafts(analyzeSupplyChainArtifacts(allRelPaths, manifestContents, skillRoots), findings, seen, analyzers, supplyChainStaticAnalyzer.id, true, skillRoots, disabledRuleSet);
 
   for (const skillRoot of skillRoots) {
     const matchesSkillRoot = (candidatePath: string): boolean =>
@@ -2773,7 +2888,7 @@ export async function scanTarget(
         selector: 'cross-file.exfil',
         summary: `跨文件组合风险：${hasSecretRead.evidence.relativePath}（敏感凭据读取）+ ${hasNetSend.evidence.relativePath}（外部网络请求）。`,
         fixability: 'manual',
-      }], findings, seen, analyzers, 'source-dataflow', true, skillRoots);
+      }], findings, seen, analyzers, 'source-dataflow', true, skillRoots, disabledRuleSet);
     }
   }
 
@@ -2817,7 +2932,7 @@ export async function scanTarget(
   if (dataDir) {
     const drift = await analyzeRugPullDrift(target.summary.id, pinningArtifacts, dataDir, authorizedModifiedPaths);
     pinningAnalyzer.objectsScanned = drift.pinnedCount;
-    addDrafts(drift.findings, findings, seen, analyzers, pinningAnalyzer.id, true, skillRoots);
+    addDrafts(drift.findings, findings, seen, analyzers, pinningAnalyzer.id, true, skillRoots, disabledRuleSet);
   } else {
     pinningAnalyzer.objectsScanned = 0;
   }
@@ -2880,7 +2995,7 @@ export async function scanTarget(
   osvAnalyzer.objectsDiscovered = osvOutcome.objectsDiscovered;
   osvAnalyzer.objectsScanned = osvOutcome.objectsScanned;
   if (osvOutcome.reason) osvAnalyzer.reasons.add(osvOutcome.reason);
-  addDrafts(osvOutcome.findings, findings, seen, analyzers, osvAnalyzer.id);
+  addDrafts(osvOutcome.findings, findings, seen, analyzers, osvAnalyzer.id, true, skillRoots, disabledRuleSet);
 
   deep.status = deepResult.status;
   deep.objectsDiscovered = deepResult.objectsDiscovered;
@@ -2892,7 +3007,7 @@ export async function scanTarget(
   addDrafts(filteredDeepFindings.map((finding) => ({
     ...finding,
     ...(finding.selector ? { selector: finding.selector } : {}),
-  })), findings, seen, analyzers, deep.id, true, skillRoots);
+  })), findings, seen, analyzers, deep.id, true, skillRoots, disabledRuleSet);
 
   const mcpReconcileAnalyzer = analyzerById.get('mcp-runtime-reconcile')!;
   if (cliProbe) {
@@ -2900,7 +3015,7 @@ export async function scanTarget(
     if (cliProbe.note) mcpReconcileAnalyzer.reasons.add(cliProbe.note);
   }
   const toolMetaAudit = analyzeObservedMcpTools(observedMcpRecords, activeRulePack.rules);
-  addDrafts(toolMetaAudit.findings, findings, seen, analyzers, mcpReconcileAnalyzer.id);
+  addDrafts(toolMetaAudit.findings, findings, seen, analyzers, mcpReconcileAnalyzer.id, true, skillRoots, disabledRuleSet);
   const mcpReconcile = reconcileMcpState(
     inventoryExtensions,
     observedMcpRecords,
@@ -2914,12 +3029,12 @@ export async function scanTarget(
   if (mcpReconcile.items.length > 0 && !hasRuntimeObservation && !probeLiveMcpState) {
     mcpReconcileAnalyzer.reasons.add('仅发现静态配置或审批记录，未观测到实际运行态加载快照（可在扫描选项开启宿主只读 CLI 核验）');
   }
-  addDrafts(mcpReconcile.findings, findings, seen, analyzers, mcpReconcileAnalyzer.id);
+  addDrafts(mcpReconcile.findings, findings, seen, analyzers, mcpReconcileAnalyzer.id, true, skillRoots, disabledRuleSet);
 
   if (inventoryAgents.length > 0) {
     const agentDefAnalyzer = analyzers.find((entry) => entry.id === 'agent-definitions')!;
     const escalationFindings = resolveEffectiveAgentPermissions(inventoryAgents, hostDefaultPolicies);
-    addDrafts(escalationFindings, findings, seen, analyzers, agentDefAnalyzer.id);
+    addDrafts(escalationFindings, findings, seen, analyzers, agentDefAnalyzer.id, true, skillRoots, disabledRuleSet);
   }
 
   const toxicAnalyzer = analyzers.find((entry) => entry.id === 'toxic-flow-correlation')!;
@@ -2935,6 +3050,9 @@ export async function scanTarget(
     seen,
     analyzers,
     toxicAnalyzer.id,
+    true,
+    skillRoots,
+    disabledRuleSet,
   );
 
   if (totalAuthHeaderCleared > 0 || totalSafeCallsCleared > 0 || totalObfuscatedDecoded > 0) {
@@ -3053,6 +3171,20 @@ export async function scanTarget(
     }
   }
 
+  const allExtensions = [...inventoryExtensions, ...inventory.diskExtensions];
+  const boundedHooks = inventoryHooks.slice(0, 2_000);
+  const boundedInstructions = inventoryInstructions.slice(0, 2_000);
+  const boundedMemories = inventoryMemories.slice(0, 2_000);
+  const exposureSummary = buildAssetExposureSummary({
+    agents: inventoryAgents,
+    extensions: allExtensions,
+    hooks: boundedHooks,
+    instructions: boundedInstructions,
+    memories: boundedMemories,
+    manifestCount: manifestContents.length,
+    options,
+  });
+
   const result: ScanResult = {
     id: scanId,
     target: { ...target.summary, lastScanAt: new Date(completed).toISOString() },
@@ -3075,7 +3207,11 @@ export async function scanTarget(
     ...(trustedSuppressedCount > 0 ? { trustedSuppressedCount } : {}),
     inventory: {
       agents: inventoryAgents,
-      extensions: [...inventoryExtensions, ...inventory.diskExtensions],
+      extensions: allExtensions,
+      hooks: boundedHooks,
+      instructions: boundedInstructions,
+      memories: boundedMemories,
+      exposureSummary,
       ...(inventory.excludedExtensionAreas.length > 0 ? { excludedExtensionAreas: inventory.excludedExtensionAreas } : {}),
       ...(mcpReconcile.items.length > 0 ? { mcpReconciliation: mcpReconcile.items } : {}),
     },

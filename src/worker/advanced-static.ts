@@ -31,6 +31,14 @@ export interface PinningArtifact {
   scriptFiles?: readonly string[];
 }
 
+interface PendingBaselineDrift {
+  digest: string;
+  updatedAt: string;
+  hostVersion?: string;
+  riskRuleIds?: string[];
+  scriptFiles?: string[];
+}
+
 interface StoredBaselineEntry {
   kind: 'mcp' | 'skill';
   label: string;
@@ -41,6 +49,7 @@ interface StoredBaselineEntry {
   hostVersion?: string;
   riskRuleIds?: string[];
   scriptFiles?: string[];
+  pendingDrift?: PendingBaselineDrift;
 }
 
 interface StoredBaselineFile {
@@ -558,21 +567,36 @@ export async function analyzeRugPullDrift(
         fixability: 'manual',
       });
     }
-    nextEntries[artifact.key] = {
-      kind: artifact.kind,
-      label: artifact.label,
-      relativePath: artifact.relativePath,
-      digest: artifact.digest,
-      updatedAt: now,
-      ...(artifact.managedByHost ? { managedByHost: true } : {}),
-      ...(artifact.hostVersion ? { hostVersion: artifact.hostVersion } : {}),
-      ...(artifact.kind === 'skill' ? { riskRuleIds: currentRiskRules, scriptFiles: currentScripts } : {}),
-    };
+    if (shouldReportDrift && prior !== undefined) {
+      nextEntries[artifact.key] = {
+        ...prior,
+        label: artifact.label,
+        relativePath: artifact.relativePath,
+        ...(artifact.managedByHost ? { managedByHost: true } : {}),
+        pendingDrift: {
+          digest: artifact.digest,
+          updatedAt: now,
+          ...(artifact.kind === 'skill' ? { riskRuleIds: currentRiskRules, scriptFiles: currentScripts } : {}),
+          ...(artifact.hostVersion ? { hostVersion: artifact.hostVersion } : {}),
+        },
+      };
+    } else {
+      nextEntries[artifact.key] = {
+        kind: artifact.kind,
+        label: artifact.label,
+        relativePath: artifact.relativePath,
+        digest: artifact.digest,
+        updatedAt: now,
+        ...(artifact.managedByHost ? { managedByHost: true } : {}),
+        ...(artifact.hostVersion ? { hostVersion: artifact.hostVersion } : {}),
+        ...(artifact.kind === 'skill' ? { riskRuleIds: currentRiskRules, scriptFiles: currentScripts } : {}),
+      };
+    }
   }
 
   try {
     await mkdir(baselineDir, { recursive: true, mode: 0o700 });
-    const tempFile = `${baselineFile}.tmp`;
+    const tempFile = `${baselineFile}.${process.pid}.tmp`;
     const payload: StoredBaselineFile = { targetId, updatedAt: now, entries: nextEntries };
     await writeFile(tempFile, JSON.stringify(payload, null, 2), { mode: 0o600 });
     await rename(tempFile, baselineFile);
@@ -581,6 +605,53 @@ export async function analyzeRugPullDrift(
   }
 
   return { findings, pinnedCount: artifacts.length };
+}
+
+export async function confirmBaselineDriftEntry(
+  targetId: string,
+  artifactKeyOrSelector: string,
+  dataDirectory: string,
+): Promise<boolean> {
+  if (!targetId || !artifactKeyOrSelector || !dataDirectory) return false;
+  const key = artifactKeyOrSelector.startsWith('pinning:')
+    ? artifactKeyOrSelector.slice('pinning:'.length).trim()
+    : artifactKeyOrSelector.trim();
+  if (!key) return false;
+
+  const safeId = targetId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
+  const baselineDir = path.join(dataDirectory, 'pinning-baselines');
+  const baselineFile = path.join(baselineDir, `${safeId}.json`);
+
+  let stored: StoredBaselineFile;
+  try {
+    stored = JSON.parse(await readFile(baselineFile, 'utf8')) as StoredBaselineFile;
+  } catch {
+    return false;
+  }
+
+  const entry = stored.entries?.[key];
+  if (!entry?.pendingDrift) return false;
+
+  const drift = entry.pendingDrift;
+  const now = new Date().toISOString();
+  const promoted: StoredBaselineEntry = {
+    ...entry,
+    digest: drift.digest,
+    updatedAt: now,
+    ...(drift.hostVersion !== undefined ? { hostVersion: drift.hostVersion } : {}),
+    ...(drift.riskRuleIds !== undefined ? { riskRuleIds: drift.riskRuleIds } : {}),
+    ...(drift.scriptFiles !== undefined ? { scriptFiles: drift.scriptFiles } : {}),
+  };
+  delete promoted.pendingDrift;
+
+  stored.entries[key] = promoted;
+  stored.updatedAt = now;
+
+  await mkdir(baselineDir, { recursive: true, mode: 0o700 });
+  const tempFile = `${baselineFile}.${process.pid}.confirm.tmp`;
+  await writeFile(tempFile, JSON.stringify(stored, null, 2), { mode: 0o600 });
+  await rename(tempFile, baselineFile);
+  return true;
 }
 
 export function hashPinningValue(value: unknown): string {

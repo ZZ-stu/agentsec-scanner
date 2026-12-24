@@ -15,6 +15,7 @@ import type {
 } from '../shared/contracts';
 import { QUICK_RULE_PACK_VERSION, WORKER_SCHEMA_VERSION } from '../shared/contracts';
 import { workerRequestSchema } from '../shared/schemas';
+import { confirmBaselineDriftEntry } from './advanced-static';
 import { getVerifiedDeepPluginIdentity, shutdownDeepPluginDaemon } from './deep-plugin';
 import {
   discoverTargets,
@@ -86,16 +87,34 @@ if (!isMainThread && parentPort) {
       });
     }
   });
-} else {
-  const dataDirectory = process.env.AGENTSEC_DATA_DIR ?? path.join(process.cwd(), '.agentsec-data');
+}
+
+export interface WorkerRuntime {
+  request: (raw: unknown) => Promise<WorkerMessage>;
+  dispatchLine: (line: string) => void;
+  shutdown: () => Promise<void>;
+}
+
+export function createWorkerRuntime(
+  dataDirectory: string,
+  onMessage?: (message: WorkerMessage) => void,
+): WorkerRuntime {
   const remediation = new RemediationStore(dataDirectory);
   const stateStore = new WorkerStateStore(dataDirectory);
   const trustStore = new TrustStore(dataDirectory);
   const ready = Promise.all([remediation.initialize(), stateStore.initialize(), trustStore.initialize()]);
+  const responseWaiters = new Map<string, (message: WorkerMessage) => void>();
 
   const send = (message: WorkerMessageInput): void => {
     const versioned = { ...message, schemaVersion: WORKER_SCHEMA_VERSION } satisfies WorkerMessage;
-    process.stdout.write(`${JSON.stringify(versioned)}\n`);
+    onMessage?.(versioned);
+    if (versioned.type === 'response') {
+      const waiter = responseWaiters.get(versioned.requestId);
+      if (waiter) {
+        responseWaiters.delete(versioned.requestId);
+        waiter(versioned);
+      }
+    }
   };
 
   interface PoolSlot {
@@ -483,6 +502,30 @@ if (!isMainThread && parentPort) {
         payload = { removedCount };
         break;
       }
+      case 'confirm-baseline-drift': {
+        const scan = stateStore.getScan(request.scanId);
+        if (!scan) throw new Error('扫描结果已失效，请重新扫描。');
+        const finding = scan.findings.find((item) => item.id === request.findingId);
+        if (!finding) throw new Error('未找到对应的告警项。');
+        if (finding.ruleId !== 'SKILL-RUG-PULL-DETECTED' && finding.ruleId !== 'MCP-RUG-PULL-DETECTED') {
+          throw new Error('该告警不是组件基线漂移项，无法执行基线确认。');
+        }
+        const target = requireTarget(scan.target.id);
+        const confirmed = await confirmBaselineDriftEntry(
+          target.summary.id,
+          finding.evidence.selector ?? '',
+          dataDirectory,
+        );
+        if (!confirmed) {
+          throw new Error('未找到待确认的组件基线漂移记录，请重新扫描后再试。');
+        }
+        const savedOptions = stateStore.getScanOptions(scan.target.id);
+        const activeTrust = await trustStore.evaluateForTarget(target);
+        const rescan = await executeScan(request.requestId, target, savedOptions, scan, activeTrust);
+        await stateStore.saveScan(rescan);
+        payload = rescan;
+        break;
+      }
       case 'history':
         payload = remediation.list();
         break;
@@ -568,8 +611,7 @@ if (!isMainThread && parentPort) {
     });
   };
 
-  const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
-  input.on('line', (line) => {
+  const dispatchLine = (line: string): void => {
     let requestId = 'unknown';
     try {
       const raw: unknown = JSON.parse(line);
@@ -584,7 +626,26 @@ if (!isMainThread && parentPort) {
         error: error instanceof Error ? error.message : '扫描工作进程发生未知错误。',
       });
     }
-  });
+  };
+
+  const request = (raw: unknown): Promise<WorkerMessage> =>
+    new Promise((resolve) => {
+      let requestId = 'unknown';
+      try {
+        const parsed = workerRequestSchema.parse(raw) as WorkerRequest;
+        requestId = parsed.requestId;
+        responseWaiters.set(requestId, resolve);
+        dispatchRequest(parsed);
+      } catch (error) {
+        resolve({
+          schemaVersion: WORKER_SCHEMA_VERSION,
+          type: 'response',
+          requestId,
+          ok: false,
+          error: error instanceof Error ? error.message : '扫描工作进程发生未知错误。',
+        });
+      }
+    });
 
   const gracefulShutdown = async (): Promise<void> => {
     await mutationQueue;
@@ -596,13 +657,31 @@ if (!isMainThread && parentPort) {
     closeSharedScanCache();
   };
 
+  return {
+    request,
+    dispatchLine,
+    shutdown: gracefulShutdown,
+  };
+}
+
+const isStandaloneWorkerProcess = (isMainThread || !parentPort)
+  && (!process.env.VITEST || (typeof __filename === 'string' && __filename.endsWith('.cjs')));
+
+if (isStandaloneWorkerProcess) {
+  const defaultDataDirectory = process.env.AGENTSEC_DATA_DIR ?? path.join(process.cwd(), '.agentsec-data');
+  const runtime = createWorkerRuntime(defaultDataDirectory, (versioned) => {
+    process.stdout.write(`${JSON.stringify(versioned)}\n`);
+  });
+
+  const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
+  input.on('line', (line) => runtime.dispatchLine(line));
   input.on('close', () => {
-    void gracefulShutdown().finally(() => process.exit(0));
+    void runtime.shutdown().finally(() => process.exit(0));
   });
   process.once('SIGTERM', () => {
-    void gracefulShutdown().finally(() => process.exit(0));
+    void runtime.shutdown().finally(() => process.exit(0));
   });
   process.once('SIGINT', () => {
-    void gracefulShutdown().finally(() => process.exit(0));
+    void runtime.shutdown().finally(() => process.exit(0));
   });
 }
